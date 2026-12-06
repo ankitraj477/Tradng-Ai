@@ -86,6 +86,7 @@
   },
 
   "fno": {
+    "use_statutory_costs": true,
     "profit_target_ratio": 0.50,
     "stop_loss_multiple": 2.0,
     "breakeven_decay_pct": 0.25,

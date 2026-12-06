@@ -205,6 +205,14 @@ class FnoDeskRunner:
                 return "NIFTY" in s and "BANKNIFTY" not in s
             return "BANKNIFTY" in s
 
+        acc_budget = self.db.account() or {}
+        avail_cash = float(acc_budget.get("cash", 0.0) or 0.0)
+        starting_cap = float(acc_budget.get("starting_capital", 10000.0) or 10000.0)
+        # Capital-tier max-loss guardrail for INR 10,000 -> 50,000 scaling:
+        # Cap single-position risk/margin proportionally to desk budget so small accounts never over-concentrate.
+        max_loss_budget = max(avail_cash * fno_alloc_pct, min(avail_cash * 0.90, max(2000.0, starting_cap * fno_alloc_pct * 0.85)))
+        fno_context = {"regime": current_regime, "max_loss_budget": max_loss_budget}
+
         for index_sym in ("NIFTY", "BANKNIFTY"):
             active_fno = self.db.positions_by_product("FNO")
             pending_fno = [o for o in self.db.pending_orders() if str(o.get("product_type", "")).upper() == "FNO"]
@@ -218,7 +226,10 @@ class FnoDeskRunner:
                 _matches_index(o.get("symbol", ""), index_sym) for o in pending_spreads
             )
             if not has_spread and (len(active_spreads) + len(pending_spreads)) < 2:
-                spread = self.strategy.propose(index_sym, market_regime=current_regime)
+                try:
+                    spread = self.strategy.propose(index_sym, market_regime=current_regime, context=fno_context)
+                except TypeError:
+                    spread = self.strategy.propose(index_sym, market_regime=current_regime)
                 if spread:
                     spread_proposal = {
                         **spread,
@@ -226,7 +237,7 @@ class FnoDeskRunner:
                         "confidence": float(spread.get("confidence", 85.0) or 85.0),
                         "product_type": "FNO",
                     }
-                    lot_qty = int(spread.get("lot_size") or spread.get("qty") or 25)
+                    lot_qty = int(spread.get("lot_size") or self.chain_manager.get_lot_size(index_sym))
                     if self.risk.approve(spread_proposal, lot_qty) != "APPROVE":
                         continue
                     self.db.add_decision({
@@ -259,7 +270,10 @@ class FnoDeskRunner:
                 # 5-minute cooldown after closing a position on the same index to avoid whip-saw flips
                 if (now_ts - self._last_close_ts.get(index_sym, 0.0)) < 300.0:
                     continue
-                opt_buy = self.option_buyer.propose(index_sym, market_regime=current_regime)
+                try:
+                    opt_buy = self.option_buyer.propose(index_sym, market_regime=current_regime, context=fno_context)
+                except TypeError:
+                    opt_buy = self.option_buyer.propose(index_sym, market_regime=current_regime)
                 if opt_buy:
                     acc_now = self.db.account() or {}
                     cash_now = float(acc_now.get("cash", 0.0) or 0.0)
@@ -274,7 +288,7 @@ class FnoDeskRunner:
                         "action": "BUY",
                         "product_type": "FNO",
                     }
-                    opt_qty = int(opt_buy.get("lot_size") or 25)
+                    opt_qty = int(opt_buy.get("lot_size") or self.chain_manager.get_lot_size(index_sym))
                     if self.risk.approve(opt_risk_proposal, opt_qty) != "APPROVE":
                         continue
                     ok_buy = self.execution.open_option_buy(opt_buy, lots=1)

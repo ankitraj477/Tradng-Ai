@@ -66,8 +66,9 @@ class DirectionalDebitSpreadStrategy(BaseDeskStrategy):
             return None
 
         atm = self.chain.round_strike(spot, index_name)
-        expiry = self.chain.get_next_expiry()
-        lot_size = LOT_SIZES.get(index_name, 25)
+        expiry = self.chain.get_next_expiry(index_name=index_name, min_dte=4, calendar=self.chain.calendar)
+        lot_size = self.chain.get_lot_size(index_name)
+        iv = self.chain.get_iv()
 
         # Dynamic S/R check
         sr = self.sr_calc.calculate_levels(index_name, spot)
@@ -83,13 +84,15 @@ class DirectionalDebitSpreadStrategy(BaseDeskStrategy):
             # Bull Call Spread: Buy ATM Call, Sell OTM Call
             long_call = atm
             short_call = atm + wing_width
-            est_debit = 40.0 if index_name == "NIFTY" else 95.0
-            max_profit = wing_width - est_debit
-
             legs = [
                 {"action": "BUY", "type": "CE", "strike": long_call, "qty": lot_size, "name": f"{index_name} {long_call} CE"},
                 {"action": "SELL", "type": "CE", "strike": short_call, "qty": lot_size, "name": f"{index_name} {short_call} CE (Hedge)"},
             ]
+            priced = self.chain.price_structure(index_name, legs, expiry_date=expiry, spot=spot, iv=iv)
+            est_debit = round(float(priced["net_debit"]), 2)
+            if est_debit <= 1.0 or est_debit >= wing_width * 0.90:
+                return None
+            max_profit = round(wing_width - est_debit, 2)
             symbol = f"{index_name}-{expiry}-BCALL-{long_call}C/{short_call}C"
             reason = f"Bullish momentum (Spot: {spot:.1f}, S1: {sr['support_1']:.1f}). Bought {long_call} CE / Sold {short_call} CE debit spread."
 
@@ -101,17 +104,29 @@ class DirectionalDebitSpreadStrategy(BaseDeskStrategy):
                 "price": est_debit,
                 "legs": legs,
                 "qty": lot_size,
+                "lot_size": lot_size,
                 "confidence": 80.0,
-                "stop_loss": round(est_debit * 0.50, 2),  # Exit if spread loses 50%
-                "target": round(est_debit + max_profit * 0.60, 2),  # Target 60% of max potential profit
-                "credit": -est_debit,  # Net debit
+                "stop_loss": round(est_debit * 0.50, 2),
+                "target": round(est_debit + max_profit * 0.60, 2),
+                "credit": -est_debit,
                 "debit": est_debit,
+                "margin_required": round(est_debit * lot_size, 2),
                 "max_profit": max_profit,
-                "max_loss": est_debit,
+                "max_loss": round(est_debit * lot_size, 2),
                 "expiry": expiry,
+                "expiry_date": expiry,
                 "spot": spot,
                 "strikes": {"long_call": long_call, "short_call": short_call},
                 "pcr": pcr,
+                "iv": iv,
+                "slippage": priced["slippage"],
+                "pricing_source": priced["source"],
+                "greeks": {
+                    "delta": priced["delta"],
+                    "gamma": priced["gamma"],
+                    "theta_daily": priced["theta_daily"],
+                    "vega": priced["vega"],
+                },
                 "sr_levels": sr,
                 "reason": reason,
                 "product_type": "FNO",
@@ -123,13 +138,15 @@ class DirectionalDebitSpreadStrategy(BaseDeskStrategy):
             # Bear Put Spread: Buy ATM Put, Sell OTM Put
             long_put = atm
             short_put = atm - wing_width
-            est_debit = 40.0 if index_name == "NIFTY" else 95.0
-            max_profit = wing_width - est_debit
-
             legs = [
                 {"action": "BUY", "type": "PE", "strike": long_put, "qty": lot_size, "name": f"{index_name} {long_put} PE"},
                 {"action": "SELL", "type": "PE", "strike": short_put, "qty": lot_size, "name": f"{index_name} {short_put} PE (Hedge)"},
             ]
+            priced = self.chain.price_structure(index_name, legs, expiry_date=expiry, spot=spot, iv=iv)
+            est_debit = round(float(priced["net_debit"]), 2)
+            if est_debit <= 1.0 or est_debit >= wing_width * 0.90:
+                return None
+            max_profit = round(wing_width - est_debit, 2)
             symbol = f"{index_name}-{expiry}-BPUT-{long_put}P/{short_put}P"
             reason = f"Bearish momentum (Spot: {spot:.1f}, R1: {sr['resistance_1']:.1f}). Bought {long_put} PE / Sold {short_put} PE debit spread."
 
@@ -141,17 +158,29 @@ class DirectionalDebitSpreadStrategy(BaseDeskStrategy):
                 "price": est_debit,
                 "legs": legs,
                 "qty": lot_size,
+                "lot_size": lot_size,
                 "confidence": 80.0,
                 "stop_loss": round(est_debit * 0.50, 2),
                 "target": round(est_debit + max_profit * 0.60, 2),
                 "credit": -est_debit,
                 "debit": est_debit,
+                "margin_required": round(est_debit * lot_size, 2),
                 "max_profit": max_profit,
-                "max_loss": est_debit,
+                "max_loss": round(est_debit * lot_size, 2),
                 "expiry": expiry,
+                "expiry_date": expiry,
                 "spot": spot,
                 "strikes": {"long_put": long_put, "short_put": short_put},
                 "pcr": pcr,
+                "iv": iv,
+                "slippage": priced["slippage"],
+                "pricing_source": priced["source"],
+                "greeks": {
+                    "delta": priced["delta"],
+                    "gamma": priced["gamma"],
+                    "theta_daily": priced["theta_daily"],
+                    "vega": priced["vega"],
+                },
                 "sr_levels": sr,
                 "reason": reason,
                 "product_type": "FNO",

@@ -30,12 +30,13 @@ class IndexSRCalculator:
         """
         import time as _time
         sym = "^NSEI" if index_name.upper() == "NIFTY" else "^NSEBANK"
+        cache_key = (id(self.provider) if self.provider is not None else 0, index_name.upper())
         high, low, close = None, None, None
         now_ts = _time.time()
 
-        # Check short-term cache for daily/session bars (60s TTL)
-        if index_name.upper() in self._session_bars_cache and (now_ts - self._session_bars_time.get(index_name.upper(), 0)) < 60.0:
-            high, low, close = self._session_bars_cache[index_name.upper()]
+        # Check short-term cache for daily/session bars (60s TTL, isolated per provider)
+        if cache_key in self._session_bars_cache and (now_ts - self._session_bars_time.get(cache_key, 0)) < 60.0:
+            high, low, close = self._session_bars_cache[cache_key]
 
         # 1. Attempt to fetch latest daily/session bars from provider
         if (not high or not low or not close) and self.provider and hasattr(self.provider, "history"):
@@ -58,16 +59,16 @@ class IndexSRCalculator:
                         close = float(last_bar.get("Close", 0.0))
 
                     if high and low and close and high > low:
-                        self._session_bars_cache[index_name.upper()] = (high, low, close)
-                        self._session_bars_time[index_name.upper()] = now_ts
+                        self._session_bars_cache[cache_key] = (high, low, close)
+                        self._session_bars_time[cache_key] = now_ts
             except Exception:
                 pass
 
         # 2. Anchor session baseline if provider does not have index history
-        reanchor = bool(spot_price and close and abs(spot_price - close) / close > 0.03)
+        reanchor = bool(spot_price and close and abs(spot_price - close) / close > 0.015)
         if not high or not low or not close or high <= low or reanchor:
-            if index_name.upper() in self._anchored_bars and not reanchor:
-                high, low, close = self._anchored_bars[index_name.upper()]
+            if cache_key in self._anchored_bars and not reanchor:
+                high, low, close = self._anchored_bars[cache_key]
             else:
                 base_spot = spot_price
                 if (not base_spot or base_spot <= 0) and self.provider and hasattr(self.provider, "quote"):
@@ -83,7 +84,7 @@ class IndexSRCalculator:
                 high = round(base_spot * (1.0 + daily_range_pct), 2)
                 low = round(base_spot * (1.0 - daily_range_pct), 2)
                 close = base_spot
-                self._anchored_bars[index_name.upper()] = (high, low, close)
+                self._anchored_bars[cache_key] = (high, low, close)
 
         spot = spot_price or close
 

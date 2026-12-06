@@ -1,9 +1,12 @@
 """
-F&O Execution Engine for Defined-Risk Index Spreads.
-Handles margin allocation, multi-leg recording, and option decay P&L.
+F&O Execution Engine for Defined-Risk Index Spreads and Long Options.
+Handles max-loss margin allocation, multi-leg hedge checks, statutory NSE options costs
+(0.15% option-sell STT via CostModel), and exact cash/equity accounting invariants.
 """
 from datetime import datetime, timezone
+import json as _json
 from ..accounting import is_long_option_position
+from ..costs import CostModel
 from ..exchange_rules import round_to_tick
 
 
@@ -11,6 +14,27 @@ class FNOExecution:
     def __init__(self, db, cfg=None):
         self.db = db
         self.cfg = cfg or {}
+        self.costs = CostModel(self.cfg)
+
+    @staticmethod
+    def _has_defined_risk_hedge(proposal: dict) -> bool:
+        """Enforce defined-risk invariant: any SELL spread proposal must carry BUY hedge legs and positive max_loss."""
+        if float(proposal.get("margin_required") or proposal.get("max_loss") or 0.0) <= 0.0:
+            return False
+        legs = proposal.get("legs")
+        if legs is None and proposal.get("legs_info"):
+            try:
+                legs = _json.loads(str(proposal["legs_info"]))
+            except Exception:
+                legs = None
+        if isinstance(legs, list) and legs:
+            actions = {str(l.get("action", "")).upper() for l in legs if isinstance(l, dict)}
+            if "SELL" in actions and "BUY" not in actions:
+                return False
+        return True
+
+    def _option_tx_cost(self, notional: float, action: str, asof: str = None) -> float:
+        return round(float(self.costs.calculate(float(notional), action=action, segment="OPTIONS", asof=asof)), 2)
 
     def open_spread(self, proposal, lots=1, force_fill=False) -> bool:
         """Open a defined-risk option spread or condor. Queues AMO if market is closed."""
@@ -35,11 +59,17 @@ class FNOExecution:
             proposal = p_dict
 
         symbol = proposal["symbol"]
-        qty = int(proposal.get("lot_size", 25))
-        margin_req = float(proposal.get("margin_required", 2500.0))
+        if not self._has_defined_risk_hedge(proposal):
+            self.db.log("WARN", f"[F&O Guard] Rejected unhedged or invalid max_loss spread proposal for {symbol}.")
+            return False
+        qty = int(proposal.get("lot_size", 65))
+        margin_req = float(proposal.get("margin_required") or proposal.get("max_loss") or 2500.0)
         entry_credit = round_to_tick(float(proposal["price"]))
         sl = round_to_tick(proposal["stop_loss"]) if proposal.get("stop_loss") is not None else None
         tp = round_to_tick(proposal["target"]) if proposal.get("target") is not None else None
+        use_stat = bool((self.cfg.get("fno") or {}).get("use_statutory_costs", False))
+        # Deduct round-trip statutory costs at close so locked cash equals exact max_loss margin while open
+        entry_tx_cost = 0.0
 
         from ..market_hours import market_open
         enforce_hours = (
@@ -79,9 +109,13 @@ class FNOExecution:
             acc = dict(row) if row else {"cash": 0.0, "initial_capital": 0.0}
             short_margin_pct = float(self.cfg.get("execution", {}).get("short_margin_pct", 0.25))
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
-            reserved = sum(float(x['entry_price']) * float(x['qty']) * short_margin_pct for x in open_pos if x['side'] == 'SHORT')
+            reserved = sum(
+                float(x['entry_price']) * float(x['qty']) * short_margin_pct
+                for x in open_pos
+                if x['side'] == 'SHORT' and str(x.get('product_type', '')).upper() != 'FNO'
+            )
             avail = max(0.0, float(acc.get('cash', 0.0)) - reserved)
-            if margin_req > avail:
+            if (margin_req + entry_tx_cost) > avail:
                 return False
 
             c.execute(
@@ -96,14 +130,14 @@ class FNOExecution:
                     sl, tp,
                     proposal.get("strategy"), proposal.get("confidence", 80),
                     datetime.now(timezone.utc).isoformat(), "INDICES",
-                    float(proposal.get("sr_levels", {}).get("spot") or 0.0), margin_req, 0.0, "FNO",
+                    float(proposal.get("sr_levels", {}).get("spot") or 0.0), margin_req, entry_tx_cost, "FNO",
                     proposal.get("strike_price", 0.0), proposal.get("option_type", ""),
                     proposal.get("expiry_date", ""), proposal.get("legs_info", "")
                 )
             )
-            # Reserve margin in cash
+            # Reserve margin + entry statutory fee in cash (preserving cash + marked_positions == start + realized - open_entry_costs)
             c.execute("UPDATE account SET cash=cash-?, updated_at=? WHERE id=1",
-                      (margin_req, datetime.now(timezone.utc).isoformat()))
+                      (margin_req + entry_tx_cost, datetime.now(timezone.utc).isoformat()))
 
         # Record executed order in orders table
         self.db.add_order({
@@ -129,14 +163,17 @@ class FNOExecution:
     def open_option_buy(self, proposal: dict, lots: int = 1, force_fill: bool = False) -> bool:
         """Open a directional long Call (CE) or Put (PE) option position. Queues AMO if market is closed."""
         symbol = proposal["symbol"]
-        lot_size = int(proposal.get("lot_size", 25))
+        lot_size = int(proposal.get("lot_size", 65))
         qty = lot_size * max(1, int(lots))
         entry_premium = round_to_tick(float(proposal["price"]))
         sl = round_to_tick(proposal["stop_loss"]) if proposal.get("stop_loss") is not None else None
         tp = round_to_tick(proposal["target"]) if proposal.get("target") is not None else None
         option_type = str(proposal.get("option_type", "CE")).upper()
         spot = float(proposal.get("spot") or proposal.get("sr_levels", {}).get("spot") or 0.0)
-        fees = 25.0  # Flat NSE F&O brokerage + exchange charges on buy entry
+        if self.cfg.get("fno", {}).get("use_statutory_costs", False):
+            fees = self._option_tx_cost(entry_premium * qty, action="BUY")
+        else:
+            fees = float(self.cfg.get("fno", {}).get("option_buy_entry_fee", 25.0))
         total_req = round((entry_premium * qty) + fees, 2)
 
         from ..market_hours import market_open
@@ -179,7 +216,11 @@ class FNOExecution:
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
             if any(p.get("symbol") == symbol for p in open_pos):
                 return False
-            reserved = sum(float(x["entry_price"]) * float(x["qty"]) * short_margin_pct for x in open_pos if x["side"] == "SHORT")
+            reserved = sum(
+                float(x["entry_price"]) * float(x["qty"]) * short_margin_pct
+                for x in open_pos
+                if x["side"] == "SHORT" and str(x.get("product_type", "")).upper() != "FNO"
+            )
             avail = max(0.0, float(acc.get("cash", 0.0)) - reserved)
             if total_req > avail:
                 self.db.log("INFO", f"[F&O Option Buy] Insufficient cash for {symbol}: need ₹{total_req:.2f}, avail ₹{avail:.2f}")
@@ -261,10 +302,11 @@ class FNOExecution:
                     holding_seconds = 0.0
 
             if is_long_option_position(p):
-                # Option Buying (LONG CE/PE): Profit = (Current - Entry) * Qty - Fees
+                # Option Buying (LONG CE/PE or Debit Spread): Profit = (Current - Entry) * Qty - Fees
                 gross_pnl = round((current_premium - entry_price) * qty, 2)
                 entry_fee = float(p.get("entry_cost") or 25.0)
-                exit_fee = 25.0
+                use_stat = bool((self.cfg.get("fno") or {}).get("use_statutory_costs", False))
+                exit_fee = self._option_tx_cost(current_premium * qty, action="SELL") if use_stat else 25.0
                 net_pnl = round(gross_pnl - entry_fee - exit_fee, 2)
                 capital_invested = max(1.0, entry_price * qty)
                 capital_released = round(max(0.0, (current_premium * qty) - exit_fee), 2)
@@ -273,12 +315,20 @@ class FNOExecution:
                 trade_side = "LONG"
                 trade_capital = capital_invested
             else:
-                # Option Selling (Credit Spread / Condor): Profit = (Entry Credit - Current) * Qty - Fees
-                gross_pnl = round((entry_price - current_premium) * qty, 2)
-                fees = 50.0
-                net_pnl = round(gross_pnl - fees, 2)
+                # Option Selling (Credit Spread / Condor): Defined-risk cap at max_loss margin
                 margin_req = float(p.get("entry_cost") or 2500.0)
-                capital_released = margin_req + net_pnl
+                max_gross_loss = -margin_req
+                gross_pnl = max(max_gross_loss, round((entry_price - current_premium) * qty, 2))
+                use_stat = bool((self.cfg.get("fno") or {}).get("use_statutory_costs", False))
+                entry_fee = float(p.get("target_step") or 0.0)
+                if use_stat:
+                    open_sell_cost = self._option_tx_cost(entry_price * qty, action="SELL")
+                    close_buy_cost = self._option_tx_cost(current_premium * qty, action="BUY")
+                    exit_fee = round(open_sell_cost + close_buy_cost, 2)
+                else:
+                    exit_fee = 50.0
+                net_pnl = round(gross_pnl - entry_fee - exit_fee, 2)
+                capital_released = round(max(0.0, margin_req + net_pnl), 2)
                 pnl_pct = round((net_pnl / margin_req) * 100, 2) if margin_req > 0 else 0.0
                 close_action = "BUY_TO_CLOSE"
                 trade_side = "SELL"

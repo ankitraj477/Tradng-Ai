@@ -38,11 +38,11 @@ Requirements for v1.0 multi-desk live strategy hardening, production reliability
 
 ### F&O Desk Strategy & Pricing Realism
 
-- [ ] **FNO-01**: Route `app/fno/index_chain.py` and F&O desk runners through `StrategyConfig` (`config/strategy.json`) and `MarketCalendar` for date-effective contract lots (`NIFTY=65`, `BANKNIFTY=30` monthly only), Tuesday weekly / last-Tuesday monthly expiry with holiday fallback, and updated statutory option-sell STT (`0.15%` effective `2026-04-01`).
-- [ ] **FNO-02**: Replace hardcoded F&O credits (`45.0`/`110.0`), constant PCR (`1.02`), and linear ATR option-premium heuristics (`app/fno/iron_condor.py`, `app/fno/option_buying.py`, `app/fno/position_manager.py`) with live NSE/broker option-chain snapshot fetching and Black-Scholes IV pricing fallback for strike selection, bid/ask spread slippage, OI-based PCR, and mark-to-market Greeks.
-- [ ] **FNO-03**: Unify F&O spread and long CE/PE cash/margin accounting in `app/fno/execution.py` and `app/accounting.py` so `max_loss` margin locking, `fno_margin` valuation, and round-trip net P&L strictly preserve accounting invariants without naked short exposure.
-- [ ] **FNO-04**: Harden defined-risk Iron Condor / debit spreads and `CandlestickAnalyzer`-driven CE/PE option buying with zero-lookahead signal bars, IV-rank / VIX / event-calendar filters, DTE ≤ 3 and delta-breach exits, and ₹10,000 → ₹50,000 capital-tier sizing guardrails.
-- [ ] **FNO-05**: Add automated tests verifying date-effective F&O contract/expiry lookups, Black-Scholes/option-chain pricing and spread slippage, F&O accounting invariants, zero-lookahead candlestick CE/PE signals, and defined-risk max-loss enforcement.
+- [x] **FNO-01**: Route `app/fno/index_chain.py` and F&O desk runners through `StrategyConfig` (`config/strategy.json`) and `MarketCalendar` for date-effective contract lots (`NIFTY=65`, `BANKNIFTY=30` monthly only), Tuesday weekly / last-Tuesday monthly expiry with holiday fallback, and updated statutory option-sell STT (`0.15%` effective `2026-04-01`).
+- [x] **FNO-02**: Replace hardcoded F&O credits (`45.0`/`110.0`), constant PCR (`1.02`), and linear ATR option-premium heuristics (`app/fno/iron_condor.py`, `app/fno/option_buying.py`, `app/fno/position_manager.py`) with live NSE/broker option-chain snapshot fetching and Black-Scholes IV pricing fallback for strike selection, bid/ask spread slippage, OI-based PCR, and mark-to-market Greeks.
+- [x] **FNO-03**: Unify F&O spread and long CE/PE cash/margin accounting in `app/fno/execution.py` and `app/accounting.py` so `max_loss` margin locking, `fno_margin` valuation, and round-trip net P&L strictly preserve accounting invariants without naked short exposure.
+- [x] **FNO-04**: Harden defined-risk Iron Condor / debit spreads and `CandlestickAnalyzer`-driven CE/PE option buying with zero-lookahead signal bars, IV-rank / VIX / event-calendar filters, DTE ≤ 3 and delta-breach exits, and ₹10,000 → ₹50,000 capital-tier sizing guardrails.
+- [x] **FNO-05**: Add automated tests verifying date-effective F&O contract/expiry lookups, Black-Scholes/option-chain pricing and spread slippage, F&O accounting invariants, zero-lookahead candlestick CE/PE signals, and defined-risk max-loss enforcement.
 
 ### Swing CNC & Intraday MIS Strategy Hardening & Validation
 
@@ -107,11 +107,11 @@ Which phases cover which requirements.
 | OPS-01 | Phase 2 | Complete |
 | OPS-02 | Phase 2 | Complete |
 | OPS-03 | Phase 2 | Complete |
-| FNO-01 | Phase 3 | Pending |
-| FNO-02 | Phase 3 | Pending |
-| FNO-03 | Phase 3 | Pending |
-| FNO-04 | Phase 3 | Pending |
-| FNO-05 | Phase 3 | Pending |
+| FNO-01 | Phase 3 | Complete |
+| FNO-02 | Phase 3 | Complete |
+| FNO-03 | Phase 3 | Complete |
+| FNO-04 | Phase 3 | Complete |
+| FNO-05 | Phase 3 | Complete |
 | STRAT-01 | Phase 4 | Pending |
 | STRAT-02 | Phase 4 | Pending |
 | STRAT-03 | Phase 4 | Pending |

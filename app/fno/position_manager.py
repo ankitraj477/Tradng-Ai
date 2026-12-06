@@ -1,11 +1,20 @@
 """
 F&O Position Manager.
-Enforces the institutional 50% Profit-Taking Rule for theta decay,
-stop-loss limits, and Thursday 15:15 IST expiry square-off.
+Enforces institutional 50% Profit-Taking Rule, dynamic S/R defense,
+Black-Scholes / Option-Chain mark-to-market & Greeks risk exits (DTE <= 3, Delta breach),
+and 15:15 IST expiry-day square-off.
 """
+import json as _json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from ..accounting import is_long_option_position
+from .pricing import (
+    compute_dte_years,
+    estimate_vix_iv,
+    fetch_option_chain_snapshot,
+    price_multi_leg_structure,
+    price_option_leg,
+)
 from .sr_levels import IndexSRCalculator
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -64,9 +73,22 @@ class FNOPositionManager:
                     is_past_expiry = expiry_date < today_str
                     is_expiry_day = (expiry_date == today_str and is_expiry_square_off_time)
                     if is_past_expiry or is_expiry_day:
-                        self.execution.close(symbol, current_premium, "Thursday Expiry Square-off")
+                        self.execution.close(symbol, current_premium, "Expiry Day Square-off (15:15 IST)")
                         closed += 1
                         continue
+
+                # 1b. DTE <= 3 Short-Gamma Risk Exit for multi-leg Credit Spreads / Condors
+                if expiry_date and p.get("legs_info") and not is_long_option_position(p):
+                    try:
+                        exp_d = datetime.strptime(expiry_date[:10], "%Y-%m-%d").date()
+                        dte_days = (exp_d - now_dt.date()).days
+                        min_exit_dte = int(fno_cfg.get("spread_exit_dte", 3))
+                        if 0 <= dte_days <= min_exit_dte:
+                            self.execution.close(symbol, current_premium, f"Short-Gamma DTE Exit (DTE={dte_days} <= {min_exit_dte})")
+                            closed += 1
+                            continue
+                    except Exception:
+                        pass
 
                 spot = 0.0
                 if self.chain and hasattr(self.chain, "get_spot_price"):
@@ -145,7 +167,7 @@ class FNOPositionManager:
                                 closed += 1
                                 continue
 
-                # Dynamic Option Premium Valuation (Theta decay & Spot delta/gamma response)
+                # Dynamic Option Premium Valuation & Delta-Breach Risk Gate (Option Chain / Black-Scholes IV)
                 is_already_triggered = (current_premium <= target_premium) or (current_premium >= stop_loss_premium)
                 days_held = float(p.get("days_held") or 0.0)
                 opened_dt_val = None
@@ -157,86 +179,73 @@ class FNOPositionManager:
                     except Exception:
                         pass
 
-                # Recalculate continuously in live trading (elapsed_secs >= 1.0), or when days advance, or at entry
-                should_recalculate = (days_held > 0) or (elapsed_secs >= 1.0) or (current_premium == entry_credit)
+                # Resolve multi-leg structure for Greeks & BS valuation
+                legs = []
+                if p.get("legs_info"):
+                    try:
+                        parsed = _json.loads(str(p["legs_info"]))
+                        if isinstance(parsed, list):
+                            legs = parsed
+                    except Exception:
+                        legs = []
+                wing_width = 150.0 if underlying == "NIFTY" else 300.0
+                if not legs:
+                    if short_put is not None:
+                        legs.append({"action": "SELL", "type": "PE", "strike": short_put})
+                        legs.append({"action": "BUY", "type": "PE", "strike": short_put - wing_width})
+                    if short_call is not None:
+                        legs.append({"action": "SELL", "type": "CE", "strike": short_call})
+                        legs.append({"action": "BUY", "type": "CE", "strike": short_call + wing_width})
+
+                baseline_spot = float(p.get("atr") or 0.0)
+                if baseline_spot <= 0.0:
+                    if short_put is not None and short_call is not None:
+                        baseline_spot = (short_put + short_call) / 2.0
+                    elif short_put is not None:
+                        baseline_spot = short_put + (400.0 if underlying == "NIFTY" else 800.0)
+                    elif short_call is not None:
+                        baseline_spot = short_call - (400.0 if underlying == "NIFTY" else 800.0)
+                    else:
+                        baseline_spot = spot
+
+                # Delta-breach risk exit when short strike delta expands past threshold (default 0.35)
+                iv = estimate_vix_iv(getattr(self.chain, "provider", None) if self.chain else None)
+                snap = fetch_option_chain_snapshot(getattr(self.chain, "provider", None) if self.chain else None, underlying, expiry_date=expiry_date)
+                delta_breach_limit = float(fno_cfg.get("delta_breach_limit", 0.35))
+                if not is_opening_settlement and legs and spot > 0 and expiry_date and abs(spot - baseline_spot) / max(1.0, baseline_spot) <= 0.06:
+                    try:
+                        mtm_now = price_multi_leg_structure(legs, spot=spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=now_dt)
+                        if mtm_now["max_short_delta"] >= delta_breach_limit:
+                            self.execution.close(
+                                symbol,
+                                current_premium,
+                                f"Delta Breach Risk Exit (|delta|={mtm_now['max_short_delta']:.2f} >= {delta_breach_limit:.2f})",
+                            )
+                            closed += 1
+                            continue
+                    except Exception:
+                        pass
+
+                should_recalculate = (days_held > 0) or (elapsed_secs >= 1.0)
                 if not is_already_triggered and should_recalculate and opened_dt_val and expiry_date:
                     try:
-                        opened = opened_dt_val
-                        expiry_dt = datetime.strptime(expiry_date, "%Y-%m-%d").replace(hour=15, minute=30, tzinfo=IST)
-                        total_span = max(1.0, (expiry_dt - opened).total_seconds())
-                        days_held_secs = days_held * 86400.0
-                        elapsed = max(0.0, elapsed_secs, days_held_secs)
-                        time_fraction = min(1.0, max(0.0, elapsed / total_span))
-
-                        # Progressive Theta Decay (targets 50% profit decay towards Thursday)
-                        decay_factor = max(0.10, 1.0 - (0.65 * (time_fraction ** 0.5)))
-
-                        # Real-Time Spot Movement & Delta Sensitivity:
-                        baseline_spot = float(p.get("atr") or 0.0)
-                        if baseline_spot <= 0.0:
-                            if short_put is not None and short_call is not None:
-                                baseline_spot = (short_put + short_call) / 2.0
-                            elif short_put is not None:
-                                baseline_spot = short_put + (400.0 if underlying == "NIFTY" else 800.0)
-                            elif short_call is not None:
-                                baseline_spot = short_call - (400.0 if underlying == "NIFTY" else 800.0)
+                        if legs and spot > 0:
+                            eval_spot = baseline_spot if (baseline_spot > 0 and abs(spot - baseline_spot) / baseline_spot > 0.04) else spot
+                            effective_now = now_dt if elapsed_secs >= 1.0 else datetime.fromtimestamp(opened_dt_val.timestamp() + days_held * 86400.0, tz=IST)
+                            mtm_now = price_multi_leg_structure(legs, spot=eval_spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=effective_now)
+                            if mtm_now["source"] == "option_chain":
+                                new_premium = float(mtm_now["net_credit_mid"])
                             else:
-                                baseline_spot = spot
-
-                        if baseline_spot > 0 and abs(spot - baseline_spot) / baseline_spot > 0.04:
-                            spot = baseline_spot
-
-                        delta_factor = 1.0
-                        if short_put is not None and short_call is not None:
-                            # Iron Condor: centered between strikes
-                            center = (short_put + short_call) / 2.0
-                            span = max(1.0, (short_call - short_put) / 2.0)
-                            dist = abs(spot - center)
-                            drift_ratio = dist / span
-                            delta_factor = 1.0 + (drift_ratio ** 1.5) * 0.20
-                        elif short_put is not None:
-                            # Bull Put Spread: favorable if spot rises further above put strike
-                            cushion = (spot - short_put) / short_put if short_put > 0 else 0.015
-                            normal_cushion = 0.015
-                            if cushion >= normal_cushion:
-                                delta_factor = max(0.70, 1.0 - (cushion - normal_cushion) * 10.0)
-                            else:
-                                delta_factor = 1.0 + (normal_cushion - cushion) * 15.0
-                        elif short_call is not None:
-                            # Bear Call Spread: favorable if spot drops further below call strike
-                            cushion = (short_call - spot) / short_call if short_call > 0 else 0.015
-                            normal_cushion = 0.015
-                            if cushion >= normal_cushion:
-                                delta_factor = max(0.70, 1.0 - (cushion - normal_cushion) * 10.0)
-                            else:
-                                delta_factor = 1.0 + (normal_cushion - cushion) * 15.0
-
-                        # Wing boundary buffer check (cushion before emergency defense)
-                        adverse_drift = 0.0
-                        safe_buffer_pct = 0.010  # 1.0% minimum safe cushion (~230 pts on NIFTY, ~540 pts on BANKNIFTY)
-
-                        if short_put is not None and short_call is not None:
-                            put_cushion = (spot - short_put) / short_put if short_put > 0 else 1.0
-                            call_cushion = (short_call - spot) / short_call if short_call > 0 else 1.0
-                            min_cushion = min(put_cushion, call_cushion)
-                            if min_cushion < safe_buffer_pct:
-                                adverse_drift = max(0.0, (safe_buffer_pct - min_cushion) / safe_buffer_pct)
-                        elif short_put is not None:
-                            put_cushion = (spot - short_put) / short_put if short_put > 0 else 1.0
-                            if put_cushion < safe_buffer_pct:
-                                adverse_drift = max(0.0, (safe_buffer_pct - put_cushion) / safe_buffer_pct)
-                        elif short_call is not None:
-                            call_cushion = (short_call - spot) / short_call if short_call > 0 else 1.0
-                            if call_cushion < safe_buffer_pct:
-                                adverse_drift = max(0.0, (safe_buffer_pct - call_cushion) / safe_buffer_pct)
-
-                        if adverse_drift > 0.0:
-                            spot_impact = 1.0 + (adverse_drift ** 1.5) * 1.5
+                                mtm_entry = price_multi_leg_structure(legs, spot=baseline_spot, expiry_date=expiry_date, iv=iv, snapshot=None, ref_dt=opened_dt_val)
+                                new_premium = entry_credit + (float(mtm_now["net_credit_mid"]) - float(mtm_entry["net_credit_mid"]))
                         else:
-                            spot_impact = 1.0
+                            expiry_dt = datetime.strptime(expiry_date[:10], "%Y-%m-%d").replace(hour=15, minute=30, tzinfo=IST)
+                            total_span = max(1.0, (expiry_dt - opened_dt_val).total_seconds())
+                            elapsed = max(0.0, elapsed_secs, days_held * 86400.0)
+                            time_fraction = min(1.0, max(0.0, elapsed / total_span))
+                            new_premium = entry_credit * max(0.10, 1.0 - (0.65 * (time_fraction ** 0.5)))
 
-                        current_premium = round(entry_credit * decay_factor * delta_factor * spot_impact, 2)
-                        current_premium = max(0.05, min(entry_credit * 3.0, current_premium))
+                        current_premium = round(max(0.05, min(wing_width, min(entry_credit * 3.0, new_premium))), 2)
                         self.db.update_current_price(symbol, current_premium)
                     except Exception as val_err:
                         self.db.log("DEBUG", f"FNO valuation fallback for {symbol}: {val_err!r}")
@@ -316,32 +325,30 @@ class FNOPositionManager:
                 pass
 
         baseline_spot = float(p.get("atr") or 0.0)
-        if spot > 0 and baseline_spot > 0 and abs(spot - baseline_spot) / baseline_spot <= 0.06:
-            # Directional points gained in underlying index
+        strike = float(p.get("strike_price") or 0.0)
+        if spot > 0 and baseline_spot > 0 and strike > 0 and abs(spot - baseline_spot) / baseline_spot <= 0.06:
+            try:
+                provider = getattr(self.chain, "provider", None) if self.chain else None
+                iv = estimate_vix_iv(provider)
+                snap = fetch_option_chain_snapshot(provider, underlying, expiry_date=expiry_date)
+                mtm_now = price_option_leg(spot=spot, strike=strike, option_type=option_type, expiry_date=expiry_date, iv=iv, snapshot=snap, action="SELL", ref_dt=now_dt)
+                if mtm_now["source"] == "option_chain":
+                    est_premium = float(mtm_now["mid"])
+                else:
+                    mtm_entry = price_option_leg(spot=baseline_spot, strike=strike, option_type=option_type, expiry_date=expiry_date, iv=iv, snapshot=None, action="SELL", ref_dt=opened_dt_val)
+                    est_premium = round(max(0.50, entry_premium + (float(mtm_now["mid"]) - float(mtm_entry["mid"]))), 2)
+                if current_premium > stop_loss_premium and current_premium < target_premium:
+                    current_premium = est_premium
+                    self.db.update_current_price(symbol, current_premium)
+            except Exception:
+                pass
+        elif spot > 0 and baseline_spot > 0 and abs(spot - baseline_spot) / baseline_spot <= 0.06:
             pts_move = (spot - baseline_spot) if option_type == "CE" else (baseline_spot - spot)
             move_pct = pts_move / baseline_spot
-
-            # Realistic Moneyness-Scaled Delta:
-            # Prevents 0.09% index wicks on high-priced indices (e.g. BANKNIFTY 63k) from triggering false -28% stops
-            # while still expanding Gamma strongly on real 0.4%-1.0% breakouts.
             atm_ref = baseline_spot * 0.0055
             moneyness_scale = min(1.0, max(0.32, entry_premium / max(1.0, atm_ref)))
-            base_delta = 0.55 * moneyness_scale  # ~0.20 on ₹115 BANKNIFTY, ~0.23 on ₹58 NIFTY
-            if move_pct > 0.002:
-                eff_delta = min(0.75, base_delta + (move_pct * 22.0))
-            elif move_pct < -0.002:
-                eff_delta = max(0.12, base_delta + (move_pct * 10.0))
-            else:
-                eff_delta = base_delta
-
-            delta_pnl_pts = pts_move * eff_delta
-
-            # Mild realistic time decay (~8% of entry premium per day when sideways)
-            days_elapsed = elapsed_secs / 86400.0
-            theta_bleed = entry_premium * 0.08 * min(3.0, days_elapsed)
-
-            est_premium = round(max(0.50, entry_premium + delta_pnl_pts - theta_bleed), 2)
-            # Only update if not already past SL/TP externally (preserves deterministic unit tests)
+            eff_delta = min(0.75, max(0.12, 0.55 * moneyness_scale + (move_pct * 22.0 if move_pct > 0 else move_pct * 10.0)))
+            est_premium = round(max(0.50, entry_premium + pts_move * eff_delta - entry_premium * 0.08 * min(3.0, elapsed_secs / 86400.0)), 2)
             if current_premium > stop_loss_premium and current_premium < target_premium:
                 current_premium = est_premium
                 self.db.update_current_price(symbol, current_premium)
@@ -389,7 +396,7 @@ class FNOPositionManager:
         if is_expiry_square_off_time:
             is_expiry_day = bool(expiry_date and expiry_date <= today_str)
             if is_expiry_day:
-                self.execution.close(symbol, current_premium, "Thursday Expiry Square-off (Long Option)")
+                self.execution.close(symbol, current_premium, "Expiry Day Square-off (Long Option)")
                 return 1
             if current_premium < entry_premium * 1.25:
                 self.execution.close(symbol, current_premium, "EOD Theta Guard (Long Option Square-Off)")

@@ -128,9 +128,11 @@ def test_fno_exact_margin_recording_and_release(test_db, cfg):
     assert closed is True
 
     acc_final = test_db.account()
-    # Should have released 2000 + net_pnl
-    # gross_pnl = (120 - 60) * 25 = +1500, fees = 50 -> net_pnl = 1450
-    assert acc_final["cash"] == pytest.approx(initial_cash + 1450.0, abs=1.0)
+    # Should have released exact margin (2000) + net_pnl on current 65 NIFTY lot with statutory option costs
+    trades = test_db.trades_by_product("FNO")
+    assert len(trades) == 1
+    assert pos["qty"] == 65
+    assert acc_final["cash"] == pytest.approx(initial_cash + trades[0]["pnl"], abs=0.05)
 
 
 

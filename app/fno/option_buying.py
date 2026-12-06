@@ -206,21 +206,44 @@ class OptionBuyingStrategy(BaseDeskStrategy):
         if not option_type:
             return None
 
-        atm = self.chain.round_strike(spot, index_name)
-        expiry = self.chain.get_next_expiry()
-        lot_size = LOT_SIZES.get(index_name, 25)
-
-        # Select ATM strike for optimal ~0.52 delta responsiveness without OTM decay trap
-        strike = atm
-        est_premium = self._estimate_atm_option_premium(index_name, spot, atr_val)
-
         fno_cfg = self.cfg.get("fno", {})
+        if fno_cfg.get("block_near_events", True):
+            near_ev, _ = self.chain.is_near_macro_event(lookahead_days=1)
+            if near_ev:
+                return None
+
+        iv = self.chain.get_iv()
+        if iv > float(fno_cfg.get("max_long_vix_iv", 0.35)) and confidence < 85.0:
+            return None
+        iv_rank = self.chain.get_iv_rank(iv)
+
+        atm = self.chain.round_strike(spot, index_name)
+        expiry = self.chain.get_next_expiry(index_name=index_name, min_dte=2, calendar=self.chain.calendar)
+        lot_size = self.chain.get_lot_size(index_name)
+
+        # Select ATM strike (~0.52 delta) priced from live option chain or Black-Scholes IV
+        strike = atm
+        priced_leg = self.chain.price_leg(
+            index_name=index_name,
+            strike=strike,
+            option_type=option_type,
+            expiry_date=expiry,
+            spot=spot,
+            iv=iv,
+            action="BUY",
+        )
+        est_premium = float(priced_leg["fill_price"])
+
         sl_ratio = float(fno_cfg.get("option_buy_sl_ratio", 0.72))      # -28% wide stop
         tp_ratio = float(fno_cfg.get("option_buy_target_ratio", 1.65))  # +65% asymmetric target
 
         stop_loss = round(max(1.0, est_premium * sl_ratio), 2)
         target_px = round(est_premium * tp_ratio, 2)
         total_cost = round(est_premium * lot_size, 2)
+
+        max_capital_risk = context.get("max_loss_budget")
+        if max_capital_risk is not None and total_cost > float(max_capital_risk):
+            return None
 
         legs = [
             {
@@ -237,7 +260,8 @@ class OptionBuyingStrategy(BaseDeskStrategy):
 
         reason = (
             f"{setup_label} on {index_name} (Spot: ₹{spot:.1f}, Pivot: ₹{pivot:.1f}, S1: ₹{s1:.1f}, R1: ₹{r1:.1f}). "
-            f"RSI={rsi:.1f}, RVOL={rvol:.2f}x. Bought {strike} {option_type} @ ₹{est_premium:.2f} "
+            f"RSI={rsi:.1f}, RVOL={rvol:.2f}x, IV={iv*100:.1f}% ({priced_leg['source']}). "
+            f"Bought {strike} {option_type} @ ₹{est_premium:.2f} "
             f"(Cost: ₹{total_cost:.2f}, Target: ₹{target_px:.2f} [+65%], SL: ₹{stop_loss:.2f} [-28%])."
         )
 
@@ -266,5 +290,15 @@ class OptionBuyingStrategy(BaseDeskStrategy):
             "pattern_bias": bias,
             "pattern_strength": confidence,
             "spot": spot,
+            "iv": iv,
+            "iv_rank": iv_rank,
+            "slippage": priced_leg["slippage"],
+            "pricing_source": priced_leg["source"],
+            "greeks": {
+                "delta": priced_leg["delta"],
+                "gamma": priced_leg["gamma"],
+                "theta_daily": priced_leg["theta_daily"],
+                "vega": priced_leg["vega"],
+            },
             "sr_levels": sr,
         }
