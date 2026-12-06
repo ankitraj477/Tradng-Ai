@@ -268,3 +268,22 @@ def test_desk_runners_route_proposals_through_risk_manager(monkeypatch):
     assert len(approve_calls) >= 1
     assert len(opened) == 0
 
+
+def test_swing_runner_live_data_market_open_no_unbound_local(monkeypatch):
+    from app.swing.runner import SwingDeskRunner
+    db = DB(":memory:")
+    db.ensure_account(10000.0, 50000.0)
+    db.set_auto_trading(True)
+    provider = SimpleNamespace(
+        max_age_seconds=420,
+        last_batch_stats={"requested": 1, "coverage_ok": True, "timestamp": time.time()},
+        quote=lambda sym: {"price": 24000.0, "timestamp": datetime.now(timezone.utc)},
+        history=lambda *a, **k: pd.DataFrame(),
+    )
+    runner = SwingDeskRunner(db, provider, cfg={"live_data": True})
+    monkeypatch.setattr("app.swing.runner.market_open", lambda *a, **k: False)
+    monkeypatch.setattr(runner.scanner, "scan_stage2_candidates", lambda syms: [])
+    # Previously raised UnboundLocalError when live_data=True!
+    runner.run_cycle()
+
+

@@ -90,8 +90,7 @@ class SwingDeskRunner:
             return
 
         # 5. Scan for Stage 2 Trend Template & 20 EMA Pullback candidates
-        from ..market_hours import market_open
-        is_open = market_open()
+        is_open = market_open(now)
         universe = get_universe_symbols()
         candidates = self.scanner.scan_stage2_candidates(universe[:50])
 
