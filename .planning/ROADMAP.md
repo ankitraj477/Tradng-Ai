@@ -6,7 +6,7 @@ Tradng-Ai v1.0 transforms the existing multi-desk paper-trading platform into a 
 
 ## Phases
 
-- [ ] **Phase 1: Security, Configuration & SQLite Concurrency Hardening** - Lock down dashboard auth/XSS/secrets, unify config and NSE calendars, and make SQLite position/accounting writes thread-safe.
+- [x] **Phase 1: Security, Configuration & SQLite Concurrency Hardening** *(Skipped by user decision — deferred)*
 - [ ] **Phase 2: Resilient Market Data, Kill-Switch & WSGI Production Serving** - Decouple held-quote fetches from scanner locks, wire kill-switch health checks and async news caching, and serve cleanly via WSGI.
 - [ ] **Phase 3: F&O Desk Strategy & Pricing Realism** - Enforce config-driven NIFTY/BANKNIFTY lots and Tuesday expiries, replace hardcoded option premiums/Greeks, and harden defined-risk spreads and candlestick CE/PE buying.
 - [ ] **Phase 4: Swing CNC & Intraday MIS Strategy Hardening & Validation** - Unify ADTV/statutory cost parity across desks, verify zero-lookahead behavior, and validate strategies via walk-forward and regime backtests.
@@ -14,21 +14,15 @@ Tradng-Ai v1.0 transforms the existing multi-desk paper-trading platform into a 
 
 ## Phase Details
 
-### Phase 1: Security, Configuration & SQLite Concurrency Hardening
-**Goal**: Operators run a fail-closed, secret-free system where every entry point shares one validated config and calendar and concurrent engine/monitor threads cannot corrupt SQLite positions or daily P&L.
+### Phase 1: Security, Configuration & SQLite Concurrency Hardening *(Skipped)*
+**Status**: Skipped by user decision (`2026-12-06`). Deferred items tracked in `STATE.md`.
 **Depends on**: Nothing (first phase)
 **Requirements**: SEC-01, SEC-02, SEC-03, SEC-04, CORE-01, CORE-02, CORE-03, CORE-04, CORE-05, CORE-06
-**Success Criteria** (what must be TRUE):
-  1. Unauthenticated clients cannot read sensitive `GET` endpoints (`/api/state`, `/api/logs`, `/api/orders`, `/api/account`) or mutate controls, `TRADING_AI_DASHBOARD_TOKEN` overrides config defaults, login uses `POST` with `HttpOnly; SameSite=Strict` cookies instead of URL tokens, and no hardcoded token, raw `innerHTML`, or SSH key remains in the workspace/UI.
-  2. Launching via `run.py`, `python -m app`, `run_dashboard.py`, or standalone desk runners loads configuration through `load_config()`, honors `SingleInstanceLock`, and resolves 2026–2027 NSE holidays from one consolidated calendar.
-  3. Concurrent cycles across `TradingEngine`, `FastEquityMonitor`, `FnoFastMonitor`, and Flask API requests complete without `database is locked` errors, without duplicate `positions.manage()` closes, and with every position update/delete scoped by `(sleeve, symbol)`.
-  4. `DB.realized_pnl_today()` attributes trades between 00:00 and 05:30 IST to the correct IST trading date, `ensure_account()` never silently resets funded accounts, and running bare `pytest` executes `tests/` cleanly regardless of NSE market hours.
-**Plans**: TBD
-**UI hint**: yes
+**Plans**: 0 plans (skipped)
 
 ### Phase 2: Resilient Market Data, Kill-Switch & WSGI Production Serving
 **Goal**: The engine survives Yahoo Finance throttling, delisted symbols, and external RSS stalls while enforcing live `CentralKillSwitch` health gates and running behind a multi-worker-safe WSGI server.
-**Depends on**: Phase 1
+**Depends on**: Nothing (Phase 1 skipped by user)
 **Requirements**: DATA-01, DATA-02, DATA-03, DATA-04, OPS-01, OPS-02, OPS-03
 **Success Criteria** (what must be TRUE):
   1. Held-position stop/target protection continues evaluating fresh quotes even while full-universe 500-symbol `yfinance` scans run or encounter HTTP 429 rate limits, and stale/delisted CSV tickers do not false-trip the 70% fresh-data gate.
@@ -70,12 +64,12 @@ Tradng-Ai v1.0 transforms the existing multi-desk paper-trading platform into a 
 ## Progress
 
 **Execution Order:**
-Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 (Phases 3 and 4 both depend on Phase 2 and can execute sequentially or in parallel).
+Phases execute in numeric order starting at Phase 2 (Phase 1 skipped by user; Phases 3 and 4 both depend on Phase 2 and can execute sequentially or in parallel).
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Security, Configuration & SQLite Concurrency Hardening | 0/0 | Not started | - |
-| 2. Resilient Market Data, Kill-Switch & WSGI Production Serving | 0/0 | Not started | - |
+| 1. Security, Configuration & SQLite Concurrency Hardening | 0/0 | Skipped | 2026-12-06 |
+| 2. Resilient Market Data, Kill-Switch & WSGI Production Serving | 0/0 | Ready to discuss/plan | - |
 | 3. F&O Desk Strategy & Pricing Realism | 0/0 | Not started | - |
 | 4. Swing CNC & Intraday MIS Strategy Hardening & Validation | 0/0 | Not started | - |
 | 5. Live Dashboard Wiring, API Parity & Paper-Forward Verification | 0/0 | Not started | - |

@@ -90,16 +90,16 @@ Which phases cover which requirements.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SEC-01 | Phase 1 | Pending |
-| SEC-02 | Phase 1 | Pending |
-| SEC-03 | Phase 1 | Pending |
-| SEC-04 | Phase 1 | Pending |
-| CORE-01 | Phase 1 | Pending |
-| CORE-02 | Phase 1 | Pending |
-| CORE-03 | Phase 1 | Pending |
-| CORE-04 | Phase 1 | Pending |
-| CORE-05 | Phase 1 | Pending |
-| CORE-06 | Phase 1 | Pending |
+| SEC-01 | Phase 1 | Skipped / Deferred |
+| SEC-02 | Phase 1 | Skipped / Deferred |
+| SEC-03 | Phase 1 | Skipped / Deferred |
+| SEC-04 | Phase 1 | Skipped / Deferred |
+| CORE-01 | Phase 1 | Skipped / Deferred |
+| CORE-02 | Phase 1 | Skipped / Deferred |
+| CORE-03 | Phase 1 | Skipped / Deferred |
+| CORE-04 | Phase 1 | Skipped / Deferred |
+| CORE-05 | Phase 1 | Skipped / Deferred |
+| CORE-06 | Phase 1 | Skipped / Deferred |
 | DATA-01 | Phase 2 | Pending |
 | DATA-02 | Phase 2 | Pending |
 | DATA-03 | Phase 2 | Pending |
