@@ -1,0 +1,23 @@
+{
+  "source_path": "c:/Users/KIIT/Desktop/projects/Tradng-Ai/docs/DATA_LAYER.md",
+  "type": "DOC",
+  "confidence": "high",
+  "manifest_override": true,
+  "title": "V5 data layer",
+  "summary": "Operational guide for V5 NIFTY 500 universe updates, raw OHLC handling (auto_adjust=False), live stale-data refusal, survivorship bias prevention, and official CSV sourcing.",
+  "scope": [
+    "V5 data layer",
+    "NIFTY 500 universe",
+    "market history cache",
+    "corporate actions",
+    "survivorship bias",
+    "dataset manifest"
+  ],
+  "cross_refs": [
+    "scripts/update_universe.py",
+    "data/nifty500.csv",
+    "data/cache"
+  ],
+  "locked": false,
+  "precedence": null
+}

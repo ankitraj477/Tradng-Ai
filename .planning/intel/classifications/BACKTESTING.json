@@ -1,0 +1,43 @@
+{
+  "source_path": "c:/Users/KIIT/Desktop/projects/Tradng-Ai/docs/BACKTESTING.md",
+  "type": "DOC",
+  "confidence": "high",
+  "manifest_override": true,
+  "title": "Backtesting rules",
+  "status": "",
+  "summary": "Event-driven bar-by-bar backtesting rules, anti-lookahead safeguards, data limitation caveats, and six-step strategy validation requirements for V4.",
+  "scope_summary": "V4 event-driven bar-by-bar backtesting rules, anti-lookahead safeguards, historical data caveats, and strategy validation workflow.",
+  "scope": [
+    "backtesting",
+    "V4",
+    "anti-lookahead",
+    "walk-forward testing",
+    "NIFTY 50",
+    "paper trading"
+  ],
+  "key_decisions_rules": [
+    "V4 uses an event-driven bar-by-bar approach.",
+    "Indicators are computed only from historical bars.",
+    "A trade decision is made at the current bar using information available through that bar.",
+    "No future close/high/low is used to generate the same-bar signal.",
+    "Walk-forward testing keeps test windows separate from prior training windows.",
+    "Results must include slippage and fees."
+  ],
+  "requirements": [
+    "Record the data source and period for every serious experiment run.",
+    "Backtest a strategy before trusting it.",
+    "Walk-forward test a strategy before trusting it.",
+    "Compare with NIFTY 50 buy-and-hold before trusting a strategy.",
+    "Test multiple market regimes before trusting a strategy.",
+    "Paper trade prospectively before trusting a strategy.",
+    "Only compare strategies after transaction costs."
+  ],
+  "constraints": [
+    "A backtest is not proof of future profitability.",
+    "Free historical data may contain survivorship, corporate-action, timestamp, or completeness limitations."
+  ],
+  "cross_refs": [],
+  "cross_references": [],
+  "locked": false,
+  "precedence": null
+}

@@ -1,0 +1,71 @@
+{
+  "source_path": "c:/Users/KIIT/Desktop/projects/Tradng-Ai/STRATEGY_SPEC.md",
+  "type": "SPEC",
+  "confidence": "high",
+  "manifest_override": true,
+  "title": "STRATEGY_SPEC.md: Four-sleeve systematic strategy for Tradng-Ai (paper only)",
+  "status": "Status date: 2026-10-23 (paper only)",
+  "summary": "Specification for a paper-only, risk-budgeted four-sleeve systematic trading strategy (momentum, index trend, mean reversion, NIFTY iron condors) with shared engine, data, risk, test, and validation gates.",
+  "scope": [
+    "Gate 0 security and legacy desk prerequisites",
+    "Research data layer and point-in-time NIFTY 200 universe",
+    "Shared pure decide() engine, cost model, ledger, and RiskManager",
+    "Sleeve A: cross-sectional momentum (~40% risk budget)",
+    "Sleeve B: NIFTYBEES/Nifty 50 index trend (~20% risk budget)",
+    "Sleeve C: short-term RSI2 mean reversion (~15% risk budget)",
+    "Sleeve D: defined-risk NIFTY iron condor premium selling (<= 25% risk budget)",
+    "Portfolio risk controls, required tests, milestones M0-M7, and validation gates"
+  ],
+  "key_decisions": [
+    "Paper trading only; no broker order code, credentials, leverage above 1.0x equity, or naked short options.",
+    "One milestone at a time (M0-M7) with stop-and-report at each acceptance gate; failed gates require rejection or redesign without loosening gates.",
+    "All rates, lot sizes, expiry rules, and thresholds must live in config/strategy.json with an effective_from date; nothing hard-coded.",
+    "No look-ahead: pure decide() uses only data available at decision time (daily sleeves decide after close, fill at next open); live and backtest share decide() and simulate_fill().",
+    "Positions keyed by (sleeve, symbol); a symbol held by Sleeve A cannot be opened by Sleeve C; every order proposal routes through RiskManager.approve.",
+    "Disable app/fno/, app/swing/, and app/intraday/ behind desks.enabled=false without deleting yet; do not touch deploy.tar.gz, data/*.db, or SSH key.",
+    "Sleeve D stays DISABLED and fails closed until NIFTY option-chain snapshots exist.",
+    "Out of scope until M5 passes: ML meta-labeling, news/event classifiers, intraday ORB, F&O futures/naked options, shorting stocks, and live execution."
+  ],
+  "requirements": [
+    "Gate 0 prerequisites: fail-closed auth and no public bind without token (R2-001); disable legacy desks (R2-002, R2-003, R2-004); add .dockerignore and remove deploy.tar.gz and DB files from git (R2-007, R2-008); prevent silent ensure_account reset and archive data/trader.db (R2-009); key positions by (sleeve, symbol) (R2-006); enforce single risk path via RiskManager.approve (R2-005).",
+    "Data under data/research/ (Parquet or DuckDB): split/bonus-adjusted daily OHLCV (2009-01 to date) with corporate-action log, monthly point-in-time NIFTY 200 constituents, daily ADTV20 in INR, daily India VIX, daily NIFTY option-chain snapshots for Sleeve D, event calendar, and official multi-year holiday calendar.",
+    "Config keys in config/strategy.json: NIFTY lot 65 (from Jan 2026) with Tuesday weekly/last-Tuesday monthly expiry, BANKNIFTY lot 30 monthly-only, STT rates (delivery 0.1% both sides, intraday 0.025% sell, option sell 0.15% from 2026-04-01, future sell 0.05% from 2026-04-01), and TODO_VERIFY broker/exchange schedules.",
+    "Shared engine contract: Proposal dataclass, pure decide(sleeve_cfg, history_asof, portfolio_state, calendar) without I/O or clock, next-open fills, slippage max(5 bps, 0.1 * order_value/ADTV * 10000 bps) per side, and single-transaction ledger invariant (cash + marked positions == start + realized - open entry costs).",
+    "13 required tests with temp paths and injected clock: no look-ahead (with positive leaky control), cost reconciliation, calendar/holiday, contracts, RSI2 bounds, momentum fixture, PIT universe, ledger property test, ownership, risk ladder, live/backtest parity, Sleeve D exits/1% rule, and determinism.",
+    "Validation protocol (2010-01-01 to latest): baselines (Nifty 50 B&H, equal-weight NIFTY 200, Nifty200 Momentum 30, matched random entries), block bootstrap 95% CIs, deflated Sharpe, +/-20% parameter robustness (>= 70% base net Sharpe and positive), and sleeve/combined gates."
+  ],
+  "constraints": [
+    "Gross equity exposure <= 100% of equity; no leverage; portfolio heat <= 6% of equity; sector cap <= 25% of equity per sector.",
+    "Per-trade risk (to stop): 0.5-1.0% equity (Sleeve C: 0.5%; Sleeve D: <= 1% of option_notional_equity, paper default 10,00,000 INR).",
+    "Daily loss -2% halts new entries for the rest of the day; drawdown -5% halves new position sizes; drawdown -10% halts new entries until audited manual reset.",
+    "Sleeve drift switch disables a sleeve if last 30 closed trades' mean falls below backtest 5th-percentile bootstrap mean.",
+    "Data outage (> 15 min intraday or > 1 session daily for any held symbol) alerts and blocks new entries; check_health kill switch called each cycle.",
+    "Orders above 2% of ADTV rejected; Sleeve A weight cap 8% and skip |delta w| < 1%; Sleeve C notional cap 8% and max 10 positions.",
+    "Sleeve D limits: max 2 open iron condors, 30-45 DTE monthly expiry, short delta 0.10-0.16 (nearest 0.12), net_credit/W >= 0.15, exit at 50% credit profit, 2x credit stop, |delta| >= 0.30, or DTE <= 3; no rolling, adjustments, averaging down, or expiry-day holding.",
+    "Combined portfolio targets: max drawdown <= 20%, every sleeve individually accepted, no sleeve > 50% of total risk, costs < 30% of gross profit."
+  ],
+  "cross_refs": [
+    "BUGS_v2.md",
+    "BUGS.md",
+    "AUDIT_IMPROVEMENTS*.md",
+    "config/strategy.json",
+    "data/trader.db",
+    "data/research/",
+    "app/fno/",
+    "app/swing/",
+    "app/intraday/",
+    "app/sleeves/momentum.py",
+    "app/sleeves/trend.py",
+    "app/sleeves/meanrev.py",
+    "app/sleeves/premium.py",
+    "app/engine_v2/simulate.py",
+    "app/engine_v2/ledger.py",
+    "app/engine_v2/risk.py",
+    "app/costs.py",
+    "app/data/store.py",
+    "app/universe_pit.py",
+    "reports/<sleeve>_<date>.md"
+  ],
+  "locked": false,
+  "precedence": null
+}
