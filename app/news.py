@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
+import threading
+import time
 
 try:
     import feedparser
@@ -38,12 +40,91 @@ class NewsProvider:
     NEGATIVE = ("loss","downgrade","fraud","ban","fall","crisis","probe",
                 "weak results","misses","default")
 
-    def __init__(self, archive=None, resolver=None, classifier=None):
+    def __init__(
+        self,
+        archive=None,
+        resolver=None,
+        classifier=None,
+        cache_ttl_seconds=300.0,
+        blocking_default=True,
+    ):
         self.archive = archive
         self.resolver = resolver
         self.classifier = classifier
+        self._cache_ttl_seconds = max(10.0, float(cache_ttl_seconds))
+        self._blocking_default = bool(blocking_default)
+        self._cache_lock = threading.RLock()
+        self._cached_items = []
+        self._cache_updated_at = 0.0
+        self._refresh_in_flight = False
+        self._worker_stop = threading.Event()
+        self._worker_thread = None
 
-    def recent(self, limit=20, universe=None):
+    def _is_cache_fresh(self):
+        with self._cache_lock:
+            return self._cache_updated_at > 0.0 and (time.time() - self._cache_updated_at) < self._cache_ttl_seconds
+
+    def get_cached_items(self, limit=20):
+        with self._cache_lock:
+            return list(self._cached_items[:limit])
+
+    def start_background_worker(self, interval_seconds=None, limit=50):
+        """Run periodic non-blocking RSS updates in a daemon thread."""
+        interval = max(30.0, float(interval_seconds or self._cache_ttl_seconds))
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            return
+        self._worker_stop.clear()
+
+        def _loop():
+            while not self._worker_stop.is_set():
+                try:
+                    self.fetch_sync(limit=limit, universe={})
+                except Exception:
+                    pass
+                self._worker_stop.wait(interval)
+
+        self._worker_thread = threading.Thread(target=_loop, name="NewsRSSWorker", daemon=True)
+        self._worker_thread.start()
+
+    def stop_background_worker(self):
+        self._worker_stop.set()
+        if self._worker_thread and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=2.0)
+
+    def trigger_background_refresh(self, limit=50, universe=None):
+        """Schedule a non-blocking RSS fetch if one is not already running."""
+        with self._cache_lock:
+            if self._refresh_in_flight:
+                return False
+            self._refresh_in_flight = True
+
+        def _run():
+            try:
+                self.fetch_sync(limit=limit, universe=universe)
+            finally:
+                with self._cache_lock:
+                    self._refresh_in_flight = False
+
+        threading.Thread(target=_run, name="NewsRSSRefresh", daemon=True).start()
+        return True
+
+    def recent(self, limit=20, universe=None, blocking=None):
+        """
+        Return recent news items.
+        When non-blocking (e.g., inside TradingEngine.cycle), immediately returns cached
+        headlines and triggers a background refresh if TTL expired.
+        """
+        should_block = self._blocking_default if blocking is None else bool(blocking)
+        if not should_block:
+            if not self._is_cache_fresh():
+                self.trigger_background_refresh(limit=max(limit, 50), universe=universe)
+            return self.get_cached_items(limit=limit)
+
+        if self._is_cache_fresh():
+            return self.get_cached_items(limit=limit)
+        return self.fetch_sync(limit=limit, universe=universe)
+
+    def fetch_sync(self, limit=20, universe=None):
         if feedparser is None:
             return []
         import urllib.request
@@ -111,7 +192,13 @@ class NewsProvider:
                 else:
                     logger.debug(f"News feed fetch failed for {source} ({url}): {feed_err}")
                 continue
-        return items[:limit]
+        with self._cache_lock:
+            if items:
+                self._cached_items = items
+            elif not self._cached_items:
+                self._cached_items = []
+            self._cache_updated_at = time.time()
+            return list(self._cached_items[:limit])
 
     def match_symbols(self, title, universe):
         """Only return matches when a symbol or company name is explicitly present."""

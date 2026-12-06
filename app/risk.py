@@ -20,10 +20,12 @@ class RiskManager:
         BUG-009: Now accepts optional regime_ctx to enforce allowed_sides and size_multiplier.
         BUG-025: Handles NULL stop_loss gracefully.
         """
+        risk_cfg = self.cfg.get("risk") or {}
         if qty <= 0 or p.get("confidence", 0) < 60:
             return "REJECT"
 
-        if p.get("risk_reward", 0) < self.cfg["risk"]["min_risk_reward"]:
+        is_fno = str(p.get("product_type", "")).upper() == "FNO"
+        if not is_fno and p.get("risk_reward", 0) < float(risk_cfg.get("min_risk_reward", 1.5)):
             return "REJECT"
 
         # BUG-009: Enforce regime allowed_sides
@@ -46,7 +48,7 @@ class RiskManager:
                         self.db.log("WARN", f"News Risk Filter: Blocked entry for {p['symbol']} - {news_risk.get('reason')}")
                     return "REJECT"
 
-        if "target" in p and "price" in p and p.get("target"):
+        if not is_fno and "target" in p and "price" in p and p.get("target"):
             from .risk_engine import MinimumMoveGate
             # BUG-023: Pass configured cost model and map SHORT->SELL
             from .costs import CostModel
@@ -61,10 +63,10 @@ class RiskManager:
             if not ok_move:
                 return "REJECT"
 
-        if p.get("action") not in {"BUY", "SHORT"}:
+        if not is_fno and p.get("action") not in {"BUY", "SHORT"}:
             return "REJECT"
 
-        if p["action"] == "SHORT" and not self.cfg.get("allow_shorts", True):
+        if p.get("action") == "SHORT" and not self.cfg.get("allow_shorts", True):
             return "REJECT"
 
         positions = self.db.positions()
@@ -85,23 +87,24 @@ class RiskManager:
         else:
             effective_max = int(max_positions) if max_positions is not None else 5
 
-        if len(positions) >= effective_max:
+        if not is_fno and len(positions) >= effective_max:
             return "REJECT"
 
-        from .risk_engine import PortfolioHeatLimiter
-        max_sec = 1.0 if is_micro else float(self.cfg.get("risk", {}).get("max_sector_exposure_pct", 0.40))
-        max_heat = 0.12 if (is_micro or is_hyper) else float(self.cfg.get("risk", {}).get("max_portfolio_heat_pct", 0.06))
-        heat_limiter = PortfolioHeatLimiter(
-            max_heat_pct=max_heat,
-            max_sector_pct=max_sec
-        )
-        ok_heat, _ = heat_limiter.check(equity, positions, p, qty)
-        if not ok_heat:
-            return "REJECT"
+        if not is_fno:
+            from .risk_engine import PortfolioHeatLimiter
+            max_sec = 1.0 if is_micro else float(risk_cfg.get("max_sector_exposure_pct", 0.40))
+            max_heat = 0.12 if (is_micro or is_hyper) else float(risk_cfg.get("max_portfolio_heat_pct", 0.06))
+            heat_limiter = PortfolioHeatLimiter(
+                max_heat_pct=max_heat,
+                max_sector_pct=max_sec
+            )
+            ok_heat, _ = heat_limiter.check(equity, positions, p, qty)
+            if not ok_heat:
+                return "REJECT"
 
         account = self.db.account() or {}
 
-        margin_pct = self.cfg.get("execution", {}).get("short_margin_pct", 0.25)
+        margin_pct = float(self.cfg.get("execution", {}).get("short_margin_pct", 0.25))
 
         # Short margin already reserved by existing short positions
         # must not be reused for another trade.
@@ -110,7 +113,7 @@ class RiskManager:
             * int(x["qty"])
             * margin_pct
             for x in positions
-            if x["side"] == "SHORT"
+            if x["side"] == "SHORT" and str(x.get("product_type", "")).upper() != "FNO"
         )
 
         available_cash = max(
@@ -118,7 +121,9 @@ class RiskManager:
             float(account.get("cash", 0.0)) - reserved_margin,
         )
 
-        if p["action"] == "BUY":
+        if p.get("margin_required") is not None:
+            required = float(p["margin_required"])
+        elif p.get("action") == "BUY":
             required = p["price"] * qty
         else:
             required = p["price"] * qty * margin_pct
@@ -130,7 +135,7 @@ class RiskManager:
             account.get("peak_value", equity) or equity
         )
 
-        emergency_dd = self.cfg.get("risk", {}).get("emergency_drawdown_pct", 0.20)
+        emergency_dd = float(risk_cfg.get("emergency_drawdown_pct", 0.20))
         if (
             peak > 0
             and (peak - equity) / peak
@@ -138,7 +143,10 @@ class RiskManager:
         ):
             return "REJECT"
 
-        max_invested = self.cfg.get("risk", {}).get("max_portfolio_invested_pct", 0.80)
+        if is_fno:
+            return "APPROVE"
+
+        max_invested = float(risk_cfg.get("max_portfolio_invested_pct", 0.80))
         max_exposure = (
             equity
             * max_invested
@@ -170,7 +178,7 @@ class RiskManager:
 
             sector_limit = (
                 equity
-                * self.cfg["risk"]["max_sector_exposure_pct"]
+                * float(risk_cfg.get("max_sector_exposure_pct", 0.40))
             )
 
             if sector_exposure > sector_limit:

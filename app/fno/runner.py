@@ -17,10 +17,15 @@ from .position_manager import FnoPositionManager
 
 
 class FnoDeskRunner:
-    def __init__(self, db, provider, cfg=None):
+    def __init__(self, db, provider, cfg=None, risk_manager=None):
         self.db = db
         self.provider = provider
         self.cfg = cfg or {}
+        if risk_manager is not None:
+            self.risk = risk_manager
+        else:
+            from ..risk import RiskManager
+            self.risk = RiskManager(db, self.cfg)
         self.chain_manager = IndexChainManager(provider)
         self.execution = FnoExecution(db, self.cfg)
         self.position_manager = FnoPositionManager(db, self.execution, self.chain_manager, self.cfg)
@@ -70,6 +75,8 @@ class FnoDeskRunner:
                     self._run_iteration(is_fast_tick=True)
             except Exception as e:
                 try:
+                    if hasattr(self.db, "count_exception"):
+                        self.db.count_exception("protection")
                     self.db.log("DEBUG", f"[F&O Fast Monitor]: {e!r}")
                 except Exception:
                     pass
@@ -213,6 +220,15 @@ class FnoDeskRunner:
             if not has_spread and (len(active_spreads) + len(pending_spreads)) < 2:
                 spread = self.strategy.propose(index_sym, market_regime=current_regime)
                 if spread:
+                    spread_proposal = {
+                        **spread,
+                        "action": spread.get("action", "SELL"),
+                        "confidence": float(spread.get("confidence", 85.0) or 85.0),
+                        "product_type": "FNO",
+                    }
+                    lot_qty = int(spread.get("lot_size") or spread.get("qty") or 25)
+                    if self.risk.approve(spread_proposal, lot_qty) != "APPROVE":
+                        continue
                     self.db.add_decision({
                         "symbol": index_sym,
                         "action": "SELL_SPREAD",
@@ -252,6 +268,14 @@ class FnoDeskRunner:
                         if (now_ts - self._last_cash_warn_ts.get(index_sym, 0.0)) >= 300.0:
                             self.db.log("INFO", f"[F&O Option Buy] Insufficient cash for {opt_buy['symbol']}: need ₹{req_cost:.2f}, avail ₹{cash_now:.2f}")
                             self._last_cash_warn_ts[index_sym] = now_ts
+                        continue
+                    opt_risk_proposal = {
+                        **opt_buy,
+                        "action": "BUY",
+                        "product_type": "FNO",
+                    }
+                    opt_qty = int(opt_buy.get("lot_size") or 25)
+                    if self.risk.approve(opt_risk_proposal, opt_qty) != "APPROVE":
                         continue
                     ok_buy = self.execution.open_option_buy(opt_buy, lots=1)
                     if ok_buy:

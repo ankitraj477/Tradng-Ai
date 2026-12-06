@@ -7,14 +7,16 @@ Can flatten the entire portfolio immediately upon critical system failure.
 from datetime import datetime, timezone
 import time
 from ..market_hours import now_ist
+from .alerts import build_alert_manager
 
 
 class CentralKillSwitch:
-    def __init__(self, db, execution=None, provider=None, cfg=None):
+    def __init__(self, db, execution=None, provider=None, cfg=None, alert_manager=None):
         self.db = db
         self.execution = execution
         self.provider = provider
         self.cfg = cfg or {}
+        self.alert_manager = alert_manager or build_alert_manager(self.cfg)
         self._tripped = False
         self._trip_reason = None
         self._tripped_at = None
@@ -40,8 +42,13 @@ class CentralKillSwitch:
             self.db.set_setting("emergency_kill_reason", self._trip_reason)
             self.db.set_auto_trading(False)
             self.db.log("ERROR", f"KILL-SWITCH ACTIVATED: {self._trip_reason}")
-        except Exception as e:
+        except Exception:
             # Fallback in case DB is locked
+            pass
+        try:
+            if self.alert_manager:
+                self.alert_manager.emit("CRITICAL", "KILL_SWITCH", f"KILL-SWITCH ACTIVATED: {self._trip_reason}")
+        except Exception:
             pass
         return True
 
@@ -85,15 +92,21 @@ class CentralKillSwitch:
         # 2. Market Data Staleness Test (for live data mode)
         if self.cfg.get("live_data") and self.provider:
             try:
-                meta = getattr(self.provider, "last_batch_stats", {})
+                meta = getattr(self.provider, "last_batch_stats", {}) or {}
                 last_update = meta.get("timestamp")
                 if last_update:
                     age = (time.time() - float(last_update))
                     if age > float(max_stale_seconds):
-                        self.trigger(f"Market data stale (> {max_stale_seconds:.0f}s old: age={age:.1f}s)")
+                        msg = f"Market data stale (> {max_stale_seconds:.0f}s old: age={age:.1f}s)"
+                        if self.alert_manager:
+                            self.alert_manager.emit("CRITICAL", "DATA_OUTAGE", msg)
+                        self.trigger(msg)
                         return False, self._trip_reason
             except Exception as exc:
-                self.trigger(f"Market provider health check failed: {exc!r}")
+                msg = f"Market provider health check failed: {exc!r}"
+                if self.alert_manager:
+                    self.alert_manager.emit("CRITICAL", "DATA_OUTAGE", msg)
+                self.trigger(msg)
                 return False, self._trip_reason
 
         return True, "HEALTHY"

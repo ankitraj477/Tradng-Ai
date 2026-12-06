@@ -363,22 +363,55 @@ class DB:
     def set_auto_trading(self, enabled: bool):
         self.set_setting("auto_trading", "true" if enabled else "false")
 
-    # BUG-031: Engine heartbeat tracking
     def set_last_cycle(self):
-        self._last_cycle_at = now()
+        ts = now()
+        self._last_cycle_at = ts
+        try:
+            self.execute_with_retry(lambda: self.set_setting("engine_last_cycle_at", ts))
+        except Exception:
+            pass
 
     def get_last_cycle(self):
+        try:
+            val = self.get_setting("engine_last_cycle_at", "")
+            if val:
+                return val
+        except Exception:
+            pass
         return self._last_cycle_at
 
-    # BUG-029: Exception counting
+    # BUG-029: Exception counting (persisted to SQLite for multi-process WSGI visibility)
     def count_exception(self, category):
         self._exception_counts[category] = self._exception_counts.get(category, 0) + 1
+        try:
+            import json
+            counts = self.get_exception_counts()
+            counts[category] = max(counts.get(category, 0), self._exception_counts[category])
+            self.execute_with_retry(lambda: self.set_setting("engine_exception_counts", json.dumps(counts)))
+        except Exception:
+            pass
 
     def get_exception_counts(self):
-        return dict(self._exception_counts)
+        base = dict(self._exception_counts)
+        try:
+            import json
+            raw = self.get_setting("engine_exception_counts", "")
+            if raw:
+                persisted = json.loads(raw)
+                if isinstance(persisted, dict):
+                    for k, v in persisted.items():
+                        base[k] = max(int(base.get(k, 0)), int(v))
+        except Exception:
+            pass
+        return base
 
     def reset_exception_counts(self):
         self._exception_counts = {k: 0 for k in self._exception_counts}
+        try:
+            import json
+            self.execute_with_retry(lambda: self.set_setting("engine_exception_counts", json.dumps(self._exception_counts)))
+        except Exception:
+            pass
 
     def positions_by_product(self, product_type=None):
         with self.conn() as c:

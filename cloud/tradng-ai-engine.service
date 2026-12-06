@@ -1,0 +1,15 @@
+[Unit]
+Description=Tradng-Ai Autonomous Trading Engine Daemon
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Tradng-Ai
+ExecStart=/home/ubuntu/Tradng-Ai/.venv/bin/python -m app.engine --live
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

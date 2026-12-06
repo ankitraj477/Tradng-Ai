@@ -1,3 +1,4 @@
+import json
 import time
 import threading
 from pathlib import Path
@@ -35,7 +36,12 @@ class YFinanceProvider(MarketDataProvider):
         batch_size=50,
         batch_period="5d",
         batch_interval="5m",
+        blocklist_file=None,
+        delisted_threshold=3,
+        blocklist_ttl_seconds=86400,
+        rate_limit_cooldown_seconds=30.0,
     ):
+        custom_symbols = symbols is not None
         if symbols is None:
             try:
                 symbols = [
@@ -48,7 +54,25 @@ class YFinanceProvider(MarketDataProvider):
                 symbols = []
 
         self._symbols = list(symbols)
+        # Scanner batch chunks serialize on _download_lock; single-symbol held quotes use _quote_lock
+        # so protection stop/target lookups never queue behind a 500-symbol batch scan.
         self._download_lock = threading.RLock()
+        self._quote_lock = threading.RLock()
+        self._rate_lock = threading.RLock()
+        self._consecutive_429 = 0
+        self._circuit_open_until = 0.0
+        self._rate_limit_cooldown_seconds = max(1.0, float(rate_limit_cooldown_seconds))
+        self._delisted_threshold = max(1, int(delisted_threshold))
+        self._blocklist_ttl_seconds = max(60.0, float(blocklist_ttl_seconds))
+        self._unavailable_streaks = {}
+        self._blocklist = {}
+        if blocklist_file is not None:
+            self._blocklist_path = Path(blocklist_file)
+        elif not custom_symbols and universe_file:
+            self._blocklist_path = Path(universe_file).parent / "symbol_blocklist.json"
+        else:
+            self._blocklist_path = None
+        self._load_blocklist()
 
         self.cache = (
             cache or MarketDataCache()
@@ -114,13 +138,75 @@ class YFinanceProvider(MarketDataProvider):
             "stale": 0,
             "unavailable": 0,
             "invalid": 0,
+            "blocklisted_skipped": 0,
+            "rate_limited": False,
             "coverage_pct": 0.0,
             "coverage_ok": False,
+            "timestamp": time.time(),
             "failed_symbols": [],
             "stale_symbols": [],
             "unavailable_symbols": [],
             "invalid_symbols": [],
         }
+
+    def _load_blocklist(self):
+        if not self._blocklist_path or not self._blocklist_path.exists():
+            return
+        try:
+            data = json.loads(self._blocklist_path.read_text(encoding="utf-8"))
+            now_ts = time.time()
+            if isinstance(data, dict):
+                self._blocklist = {
+                    str(k): float(v)
+                    for k, v in data.items()
+                    if float(v) > now_ts
+                }
+        except Exception:
+            self._blocklist = {}
+
+    def _save_blocklist(self):
+        if not self._blocklist_path:
+            return
+        try:
+            self._blocklist_path.parent.mkdir(parents=True, exist_ok=True)
+            now_ts = time.time()
+            active = {k: v for k, v in self._blocklist.items() if v > now_ts}
+            self._blocklist_path.write_text(json.dumps(active, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def active_blocklist(self):
+        now_ts = time.time()
+        with self._rate_lock:
+            expired = [k for k, v in self._blocklist.items() if v <= now_ts]
+            for k in expired:
+                self._blocklist.pop(k, None)
+            return set(self._blocklist.keys())
+
+    @staticmethod
+    def _is_rate_limit_error(exc):
+        msg = str(exc or "").lower()
+        return ("429" in msg) or ("too many requests" in msg) or ("rate limit" in msg)
+
+    def _assert_circuit_closed(self):
+        with self._rate_lock:
+            remaining = self._circuit_open_until - time.time()
+            if remaining > 0:
+                raise RuntimeError(f"yfinance rate-limit circuit open ({remaining:.1f}s remaining)")
+
+    def _record_download_success(self):
+        with self._rate_lock:
+            self._consecutive_429 = 0
+            self._circuit_open_until = 0.0
+
+    def _record_download_failure(self, exc):
+        if not self._is_rate_limit_error(exc):
+            return False
+        with self._rate_lock:
+            self._consecutive_429 += 1
+            if self._consecutive_429 >= 2 or self.retries == 0:
+                self._circuit_open_until = time.time() + self._rate_limit_cooldown_seconds
+        return True
 
     def _record_failure(
         self,
@@ -289,7 +375,8 @@ class YFinanceProvider(MarketDataProvider):
         period,
         interval,
     ):
-        with self._download_lock:
+        self._assert_circuit_closed()
+        with self._quote_lock:
             import yfinance as yf
 
             last_error = None
@@ -311,19 +398,23 @@ class YFinanceProvider(MarketDataProvider):
                         df is not None
                         and not df.empty
                     ):
+                        self._record_download_success()
                         return df
 
                 except Exception as exc:
                     last_error = exc
+                    rate_limited = self._record_download_failure(exc)
+                    if rate_limited and time.time() < self._circuit_open_until:
+                        raise
+                else:
+                    rate_limited = False
 
                 if (
                     attempt
                     < self.retries
                 ):
-                    time.sleep(
-                        0.5
-                        * (attempt + 1)
-                    )
+                    delay = (0.5 * (2 ** attempt)) if (last_error is not None and self._is_rate_limit_error(last_error)) else (0.5 * (attempt + 1))
+                    time.sleep(delay)
 
             if last_error is not None:
                 raise last_error
@@ -346,6 +437,8 @@ class YFinanceProvider(MarketDataProvider):
         Stale cached data is NEVER used as a
         replacement for fresh live data.
         """
+        is_daily_or_higher = str(interval).lower() in ("1d", "d", "1wk", "wk", "1mo", "mo", "1y")
+        effective_max_age = 345600 if is_daily_or_higher else self.max_age_seconds
 
         try:
             df = self._download(
@@ -364,8 +457,6 @@ class YFinanceProvider(MarketDataProvider):
                     f"live data for {symbol}"
                 )
 
-            is_daily_or_higher = str(interval).lower() in ("1d", "d", "1wk", "wk", "1mo", "mo", "1y")
-            effective_max_age = 345600 if is_daily_or_higher else self.max_age_seconds
             ok, message = (
                 self._validate(
                     df,
@@ -404,14 +495,14 @@ class YFinanceProvider(MarketDataProvider):
             return df
 
         except Exception as exc:
-            cached = self.cache.load(symbol, period, interval, max_age_seconds=self.max_age_seconds)
+            cached = self.cache.load(symbol, period, interval, max_age_seconds=effective_max_age)
             if cached is not None and not cached.empty:
                 # BUG-007: Revalidate that cached frame satisfies freshness/coverage rules
                 # and explicitly log a warning rather than silently serving stale data.
                 try:
                     ok_cache, msg_cache = validate_history(
                         cached,
-                        max_age_seconds=self.max_age_seconds,
+                        max_age_seconds=effective_max_age,
                         require_fresh=True,
                     )
                     if ok_cache:
@@ -505,6 +596,7 @@ class YFinanceProvider(MarketDataProvider):
         period,
         interval,
     ):
+        self._assert_circuit_closed()
         with self._download_lock:
             import yfinance as yf
 
@@ -528,19 +620,21 @@ class YFinanceProvider(MarketDataProvider):
                         df is not None
                         and not df.empty
                     ):
+                        self._record_download_success()
                         return df
 
                 except Exception as exc:
                     last_error = exc
+                    rate_limited = self._record_download_failure(exc)
+                    if rate_limited and time.time() < self._circuit_open_until:
+                        raise
 
                 if (
                     attempt
                     < self.retries
                 ):
-                    time.sleep(
-                        0.5
-                        * (attempt + 1)
-                    )
+                    delay = (0.5 * (2 ** attempt)) if (last_error is not None and self._is_rate_limit_error(last_error)) else (0.5 * (attempt + 1))
+                    time.sleep(delay)
 
             if last_error is not None:
                 raise last_error
@@ -583,11 +677,15 @@ class YFinanceProvider(MarketDataProvider):
         No stale cache fallback is allowed.
         """
 
-        requested = list(
+        raw_requested = list(
             dict.fromkeys(
                 symbols or []
             )
         )
+
+        blocked = self.active_blocklist()
+        requested = [s for s in raw_requested if s not in blocked]
+        skipped_count = len(raw_requested) - len(requested)
 
         period = str(
             period
@@ -604,17 +702,19 @@ class YFinanceProvider(MarketDataProvider):
                 len(requested)
             )
         )
+        stats["blocklisted_skipped"] = skipped_count
 
         self.last_batch_stats = stats
 
         if not requested:
+            stats["timestamp"] = time.time()
             stats[
                 "coverage_pct"
-            ] = 1.0
+            ] = 0.0 if raw_requested else 1.0
 
             stats[
                 "coverage_ok"
-            ] = True
+            ] = not bool(raw_requested)
 
             return {}
 
@@ -643,11 +743,13 @@ class YFinanceProvider(MarketDataProvider):
                     )
                 )
 
-            except Exception:
+            except Exception as chunk_exc:
+                if self._is_rate_limit_error(chunk_exc) or "rate-limit circuit" in str(chunk_exc).lower():
+                    stats["rate_limited"] = True
                 # Entire failed chunk is considered
                 # unavailable.
                 #
-                # We deliberately do not use cache here.
+                # We deliberately do not use cache here, and do NOT blocklist symbols on chunk transport errors.
                 for symbol in chunk:
                     self._record_failure(
                         stats,
@@ -660,6 +762,8 @@ class YFinanceProvider(MarketDataProvider):
             # --------------------------------------------------
             # VALIDATE EVERY SYMBOL IN THE CHUNK
             # --------------------------------------------------
+            chunk_unavailable = []
+            chunk_had_data = False
 
             for symbol in chunk:
 
@@ -680,6 +784,7 @@ class YFinanceProvider(MarketDataProvider):
                             symbol,
                             "unavailable",
                         )
+                        chunk_unavailable.append(symbol)
 
                         continue
 
@@ -697,6 +802,7 @@ class YFinanceProvider(MarketDataProvider):
                             symbol,
                             "unavailable",
                         )
+                        chunk_unavailable.append(symbol)
 
                         continue
 
@@ -725,12 +831,15 @@ class YFinanceProvider(MarketDataProvider):
                                 symbol,
                                 "invalid",
                             )
+                        chunk_had_data = True
 
                         continue
 
                     # --------------------------------------------------
                     # FRESH DATA ONLY
                     # --------------------------------------------------
+                    chunk_had_data = True
+                    self._unavailable_streaks.pop(symbol, None)
 
                     self.cache.save(
                         symbol,
@@ -766,6 +875,19 @@ class YFinanceProvider(MarketDataProvider):
                         symbol,
                         "unavailable",
                     )
+                    chunk_unavailable.append(symbol)
+
+            if chunk_had_data and chunk_unavailable:
+                blocklist_updated = False
+                with self._rate_lock:
+                    for dead_sym in chunk_unavailable:
+                        cnt = self._unavailable_streaks.get(dead_sym, 0) + 1
+                        self._unavailable_streaks[dead_sym] = cnt
+                        if cnt >= self._delisted_threshold:
+                            self._blocklist[dead_sym] = time.time() + self._blocklist_ttl_seconds
+                            blocklist_updated = True
+                if blocklist_updated:
+                    self._save_blocklist()
 
         # --------------------------------------------------
         # FINAL DIAGNOSTICS
@@ -816,6 +938,8 @@ class YFinanceProvider(MarketDataProvider):
             ]
             >= self.min_fresh_data_coverage_pct
         )
+
+        stats["timestamp"] = time.time()
 
         self.last_batch_stats = (
             stats

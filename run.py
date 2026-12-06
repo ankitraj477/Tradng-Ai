@@ -57,9 +57,14 @@ def main():
     engine_thread = threading.Thread(target=engine.run_forever, daemon=True)
     engine_thread.start()
 
-    # Serve dashboard
+    # Serve dashboard via Waitress WSGI if installed, fallback cleanly to Flask
+    host = os.getenv("APP_HOST", "0.0.0.0")
     try:
-        app.run(host=os.getenv("APP_HOST", "0.0.0.0"), port=args.port, debug=False)
+        try:
+            from waitress import serve as waitress_serve
+            waitress_serve(app, host=host, port=args.port, threads=6)
+        except ImportError:
+            app.run(host=host, port=args.port, debug=False)
 
     except OSError as e:
         print(f"\n[WARNING] Port {args.port} is already in use or unavailable: {e}")

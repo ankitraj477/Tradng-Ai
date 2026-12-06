@@ -1,4 +1,7 @@
+import json
+import os
 import time
+import urllib.request
 from datetime import datetime, timezone
 
 
@@ -14,6 +17,75 @@ class MemoryAlertSink(AlertSink):
 
     def send(self, alert):
         self.alerts.append(alert)
+
+
+class WebhookAlertSink(AlertSink):
+    """Dispatches alerts to an out-of-band HTTP JSON webhook (Slack/Discord/custom)."""
+    def __init__(self, webhook_url, timeout=3.0):
+        self.webhook_url = str(webhook_url).strip()
+        self.timeout = float(timeout)
+
+    def send(self, alert):
+        if not self.webhook_url:
+            return
+        payload = {
+            "text": f"[{alert['level']}] {alert['category']}: {alert['message']}",
+            **alert,
+        }
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.webhook_url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout):
+            pass
+
+
+class TelegramAlertSink(AlertSink):
+    """Dispatches critical alerts via Telegram Bot API."""
+    def __init__(self, bot_token, chat_id, timeout=3.0):
+        self.bot_token = str(bot_token).strip()
+        self.chat_id = str(chat_id).strip()
+        self.timeout = float(timeout)
+
+    def send(self, alert):
+        if not (self.bot_token and self.chat_id):
+            return
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        payload = {
+            "chat_id": self.chat_id,
+            "text": f"[{alert['level']}] {alert['category']}\n{alert['message']}",
+        }
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout):
+            pass
+
+
+def build_alert_manager(cfg=None):
+    """Construct an AlertManager wired with MemoryAlertSink and configured out-of-band sinks."""
+    cfg = cfg or {}
+    alerts_cfg = cfg.get("alerts") or {}
+    throttle_sec = int(alerts_cfg.get("throttle_seconds", 900))
+    sinks = [MemoryAlertSink()]
+
+    webhook_url = alerts_cfg.get("webhook_url") or os.getenv("TRADING_AI_ALERT_WEBHOOK_URL", "")
+    if webhook_url:
+        sinks.append(WebhookAlertSink(webhook_url))
+
+    tg_token = alerts_cfg.get("telegram_bot_token") or os.getenv("TRADING_AI_TELEGRAM_BOT_TOKEN", "")
+    tg_chat = alerts_cfg.get("telegram_chat_id") or os.getenv("TRADING_AI_TELEGRAM_CHAT_ID", "")
+    if tg_token and tg_chat:
+        sinks.append(TelegramAlertSink(tg_token, tg_chat))
+
+    return AlertManager(sinks=sinks, throttle_seconds=throttle_sec)
 
 
 class AlertManager:

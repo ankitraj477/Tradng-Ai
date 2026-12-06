@@ -87,7 +87,11 @@ def health():
         account = db.account() if db else None
         last_cycle = db.get_last_cycle() if (db and hasattr(db, "get_last_cycle")) else None
         exceptions = db.get_exception_counts() if (db and hasattr(db, "get_exception_counts")) else {}
-        data_ok = getattr(db, "_data_ok", True) if db else True
+        market_row = db.market() if (db and hasattr(db, "market")) else {}
+        if isinstance(market_row, dict) and market_row.get("data_ok") is not None:
+            data_ok = bool(market_row["data_ok"])
+        else:
+            data_ok = getattr(db, "_data_ok", True) if db else True
         auto_trading = db.is_auto_trading_enabled() if db else False
         is_ready = bool(account and data_ok and auto_trading)
 

@@ -15,11 +15,16 @@ from .position_manager import SwingPositionManager
 
 
 class SwingDeskRunner:
-    def __init__(self, db, provider, cfg=None, news_archive=None):
+    def __init__(self, db, provider, cfg=None, news_archive=None, risk_manager=None):
         self.news_archive = news_archive
         self.db = db
         self.provider = provider
         self.cfg = cfg or {}
+        if risk_manager is not None:
+            self.risk = risk_manager
+        else:
+            from ..risk import RiskManager
+            self.risk = RiskManager(db, self.cfg)
         self.execution = SwingExecution(db, self.cfg)
         self.position_manager = SwingPositionManager(db, self.execution, provider, self.cfg)
         self.scanner = Stage2SwingScanner(provider)
@@ -50,6 +55,14 @@ class SwingDeskRunner:
         # 2. Check if auto trading is enabled
         if not self.db.is_auto_trading_enabled():
             return
+
+        # 2b. Fresh live-data gate before scanning for new entries (when market is open)
+        if self.cfg.get("live_data", False) and market_open(now):
+            from ..data.validator import validate_live_provider_freshness
+            fresh_ok, fresh_reason = validate_live_provider_freshness(self.provider, self.cfg)
+            if not fresh_ok:
+                self.db.log("WARN", f"[Swing Desk] DATA STALENESS GATE: {fresh_reason}. New entries paused.")
+                return
 
         # 3. Market Regime Gate (Minervini Rule #1: General Market Direction Confirmation)
         market_state = self.db.market()
@@ -123,9 +136,39 @@ class SwingDeskRunner:
             qty = int(per_trade_cap / price)
             if qty <= 0:
                 continue
+
+            risk_proposal = {
+                "symbol": sym,
+                "action": "BUY",
+                "price": price,
+                "stop_loss": setup["stop_loss"],
+                "target": setup["target"],
+                "confidence": float(cand.get("score", 82.0) or 82.0),
+                "risk_reward": float(setup.get("rr_ratio", 2.5) or 2.5),
+                "sector": cand.get("sector", "Unknown"),
+                "product_type": "SWING",
+            }
+            if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
+                self.db.log("INFO", f"[Swing Desk] RISK GATE: Rejected BUY {sym} (x{qty})")
+                continue
             if (qty * price) > cash * 0.30:  # Never risk more than 30% of cash on one swing trade
                 qty = int((cash * 0.30) / price)
             if qty <= 0:
+                continue
+
+            risk_proposal = {
+                "symbol": sym,
+                "action": "BUY",
+                "price": price,
+                "stop_loss": setup["stop_loss"],
+                "target": setup["target"],
+                "confidence": float(cand.get("score", 82.0) or 82.0),
+                "risk_reward": float(setup.get("rr_ratio", 2.5) or 2.5),
+                "sector": cand.get("sector", "Unknown"),
+                "product_type": "SWING",
+            }
+            if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
+                self.db.log("INFO", f"[Swing Desk] RISK GATE: Rejected BUY {sym} (x{qty})")
                 continue
 
             # Record AI Research / Decision Stream on Dashboard

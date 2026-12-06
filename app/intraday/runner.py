@@ -16,11 +16,16 @@ from .scanner import IntradayScanner
 
 
 class IntradayDeskRunner:
-    def __init__(self, db, provider, cfg=None, news_archive=None):
+    def __init__(self, db, provider, cfg=None, news_archive=None, risk_manager=None):
         self.news_archive = news_archive
         self.db = db
         self.provider = provider
         self.cfg = cfg or {}
+        if risk_manager is not None:
+            self.risk = risk_manager
+        else:
+            from ..risk import RiskManager
+            self.risk = RiskManager(db, self.cfg)
         self.timing = IntradayTimingManager()
         self.execution = IntradayExecution(db, self.cfg)
         self.position_manager = IntradayPositionManager(db, self.execution, provider, self.cfg)
@@ -46,6 +51,14 @@ class IntradayDeskRunner:
 
         if not self.db.is_auto_trading_enabled():
             return
+
+        # 2b. Fresh live-data gate before scanning for new entries
+        if self.cfg.get("live_data", False):
+            from ..data.validator import validate_live_provider_freshness
+            fresh_ok, fresh_reason = validate_live_provider_freshness(self.provider, self.cfg)
+            if not fresh_ok:
+                self.db.log("WARN", f"[Intraday Desk] DATA STALENESS GATE: {fresh_reason}. New entries paused.")
+                return
 
         # 3. Check max open intraday positions
         current_intraday = [p for p in self.db.positions() if p.get("product_type", "INTRADAY") == "INTRADAY"]
@@ -164,6 +177,21 @@ class IntradayDeskRunner:
                     risk = price - effective_sl
                     raw_tp = float(sig.target or (price * 1.045))
                     effective_tp = max(raw_tp, price + (2.0 * risk), round(price * 1.040, 2))
+                    rr = round((effective_tp - price) / max(1e-6, risk), 2)
+                    risk_proposal = {
+                        "symbol": sym,
+                        "action": "BUY",
+                        "price": price,
+                        "stop_loss": effective_sl,
+                        "target": effective_tp,
+                        "confidence": float(getattr(sig, "confidence", 75.0) or 75.0),
+                        "risk_reward": rr,
+                        "sector": getattr(sig, "sector", "Unknown"),
+                        "product_type": "INTRADAY",
+                    }
+                    if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG", "SHORT"], "size_multiplier": 1.0}) != "APPROVE":
+                        self.db.log("INFO", f"[Intraday Desk] RISK GATE: Rejected BUY {sym} (x{qty})")
+                        continue
 
                     ok = self.execution.open_long(
                         sym, qty, price,
@@ -182,6 +210,21 @@ class IntradayDeskRunner:
                     risk = effective_sl - price
                     raw_tp = float(sig.target or (price * 0.955))
                     effective_tp = min(raw_tp, price - (2.0 * risk), round(price * 0.960, 2))
+                    rr = round((price - effective_tp) / max(1e-6, risk), 2)
+                    risk_proposal = {
+                        "symbol": sym,
+                        "action": "SHORT",
+                        "price": price,
+                        "stop_loss": effective_sl,
+                        "target": effective_tp,
+                        "confidence": float(getattr(sig, "confidence", 75.0) or 75.0),
+                        "risk_reward": rr,
+                        "sector": getattr(sig, "sector", "Unknown"),
+                        "product_type": "INTRADAY",
+                    }
+                    if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG", "SHORT"], "size_multiplier": 1.0}) != "APPROVE":
+                        self.db.log("INFO", f"[Intraday Desk] RISK GATE: Rejected SHORT {sym} (x{qty})")
+                        continue
 
                     ok = self.execution.open_short(
                         sym, qty, price,

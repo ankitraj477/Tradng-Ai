@@ -154,3 +154,48 @@ def assert_no_lookahead(
             )
 
     return True
+
+
+def validate_live_provider_freshness(provider, cfg=None, benchmark_symbol="^NSEI") -> Tuple[bool, str]:
+    """Verify live provider quotes and recent batch telemetry are fresh before opening new entries."""
+    import time
+    cfg = cfg or {}
+    if not cfg.get("live_data", False):
+        return True, "demo/non-live mode"
+    if provider is None:
+        return False, "no live market-data provider configured"
+
+    market_cfg = cfg.get("market") or {}
+    max_age = float(
+        market_cfg.get("data_max_age_seconds")
+        or getattr(provider, "max_age_seconds", 420)
+        or 420
+    )
+
+    stats = getattr(provider, "last_batch_stats", None)
+    if isinstance(stats, dict) and stats.get("requested", 0) > 0:
+        stats_ts = stats.get("timestamp")
+        if stats_ts is not None:
+            stats_age = time.time() - float(stats_ts)
+            if stats_age <= max_age and stats.get("coverage_ok") is False:
+                return False, f"live batch coverage low ({stats.get('coverage_pct', 0.0) * 100:.1f}%)"
+
+    if hasattr(provider, "quote"):
+        try:
+            q = provider.quote(benchmark_symbol)
+            if not q or float(q.get("price", 0) or 0) <= 0:
+                return False, f"invalid live quote for {benchmark_symbol}"
+            ts = q.get("timestamp")
+            if ts is not None:
+                if hasattr(ts, "timestamp"):
+                    age = (datetime.now(timezone.utc) - (
+                        ts.astimezone(timezone.utc) if getattr(ts, "tzinfo", None) else ts.replace(tzinfo=timezone.utc)
+                    )).total_seconds()
+                else:
+                    age = time.time() - float(ts)
+                if age > max_age:
+                    return False, f"stale live quote for {benchmark_symbol} ({age:.0f}s > {max_age:.0f}s)"
+        except Exception as exc:
+            return False, f"live quote unavailable for {benchmark_symbol}: {exc}"
+
+    return True, "ok"

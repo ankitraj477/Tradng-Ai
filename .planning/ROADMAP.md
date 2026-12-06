@@ -7,7 +7,7 @@ Tradng-Ai v1.0 transforms the existing multi-desk paper-trading platform into a 
 ## Phases
 
 - [x] **Phase 1: Security, Configuration & SQLite Concurrency Hardening** *(Skipped by user decision — deferred)*
-- [ ] **Phase 2: Resilient Market Data, Kill-Switch & WSGI Production Serving** - Decouple held-quote fetches from scanner locks, wire kill-switch health checks and async news caching, and serve cleanly via WSGI.
+- [x] **Phase 2: Resilient Market Data, Kill-Switch & WSGI Production Serving** - Decouple held-quote fetches from scanner locks, wire kill-switch health checks and async news caching, and serve cleanly via WSGI.
 - [ ] **Phase 3: F&O Desk Strategy & Pricing Realism** - Enforce config-driven NIFTY/BANKNIFTY lots and Tuesday expiries, replace hardcoded option premiums/Greeks, and harden defined-risk spreads and candlestick CE/PE buying.
 - [ ] **Phase 4: Swing CNC & Intraday MIS Strategy Hardening & Validation** - Unify ADTV/statutory cost parity across desks, verify zero-lookahead behavior, and validate strategies via walk-forward and regime backtests.
 - [ ] **Phase 5: Live Dashboard Wiring, API Parity & Paper-Forward Verification** - Remove mock API payloads and frontend field mismatches, optimize polling, and verify end-to-end Oracle VM / Docker paper trading readiness.
@@ -69,7 +69,7 @@ Phases execute in numeric order starting at Phase 2 (Phase 1 skipped by user; Ph
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Security, Configuration & SQLite Concurrency Hardening | 0/0 | Skipped | 2026-12-06 |
-| 2. Resilient Market Data, Kill-Switch & WSGI Production Serving | 0/0 | Ready to discuss/plan | - |
+| 2. Resilient Market Data, Kill-Switch & WSGI Production Serving | 1/1 | Complete | 2026-12-06 |
 | 3. F&O Desk Strategy & Pricing Realism | 0/0 | Not started | - |
 | 4. Swing CNC & Intraday MIS Strategy Hardening & Validation | 0/0 | Not started | - |
 | 5. Live Dashboard Wiring, API Parity & Paper-Forward Verification | 0/0 | Not started | - |

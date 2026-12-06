@@ -25,16 +25,16 @@ Requirements for v1.0 multi-desk live strategy hardening, production reliability
 
 ### Market Data, Risk & Kill-Switch Reliability
 
-- [ ] **DATA-01**: Decouple held-position quote lookups from the 500-symbol scanner `_download_lock` in `YFinanceProvider`, add exponential backoff/circuit-breaker handling for HTTP 429 throttling, and respect daily `effective_max_age` in cache fallbacks during transient `yfinance` outages.
-- [ ] **DATA-02**: Maintain an active/delisted symbol health blocklist for `data/nifty500.csv` so dead Yahoo tickers do not false-trip the 70% fresh-data coverage gate, and route `IntradayDeskRunner` and `SwingDeskRunner` through fresh-data staleness validation before entry scanning.
-- [ ] **DATA-03**: Move synchronous RSS feed fetching in `app/news.py` off the main `TradingEngine.cycle()` thread into a background TTL-cached worker so external feed timeouts never stall trading cycles.
-- [ ] **DATA-04**: Populate `timestamp` in `YFinanceProvider._empty_batch_stats()`, invoke `CentralKillSwitch.check_health()` in every cycle/watchdog loop, route all order proposals through `RiskManager.approve`, track protection-loop exceptions via `count_exception("protection")`, and wire an out-of-band `AlertSink` (e.g., webhook/Telegram/email) for kill-switch and stale-data alerts.
+- [x] **DATA-01**: Decouple held-position quote lookups from the 500-symbol scanner `_download_lock` in `YFinanceProvider`, add exponential backoff/circuit-breaker handling for HTTP 429 throttling, and respect daily `effective_max_age` in cache fallbacks during transient `yfinance` outages.
+- [x] **DATA-02**: Maintain an active/delisted symbol health blocklist for `data/nifty500.csv` so dead Yahoo tickers do not false-trip the 70% fresh-data coverage gate, and route `IntradayDeskRunner` and `SwingDeskRunner` through fresh-data staleness validation before entry scanning.
+- [x] **DATA-03**: Move synchronous RSS feed fetching in `app/news.py` off the main `TradingEngine.cycle()` thread into a background TTL-cached worker so external feed timeouts never stall trading cycles.
+- [x] **DATA-04**: Populate `timestamp` in `YFinanceProvider._empty_batch_stats()`, invoke `CentralKillSwitch.check_health()` in every cycle/watchdog loop, route all order proposals through `RiskManager.approve`, track protection-loop exceptions via `count_exception("protection")`, and wire an out-of-band `AlertSink` (e.g., webhook/Telegram/email) for kill-switch and stale-data alerts.
 
 ### Production Runtime & WSGI Serving
 
-- [ ] **OPS-01**: Add a production WSGI server (`gunicorn` on Linux/Docker, `waitress` compatible on Windows) to `requirements.txt`, update `cloud/tradng-ai.service` and `docker/Dockerfile` to run WSGI (`app.dashboard:get_app()`), and decouple the `TradingEngine` daemon process from multi-worker HTTP serving so workers never spawn duplicate engines.
-- [ ] **OPS-02**: Persist engine heartbeat and health telemetry (`last_cycle_at`, `data_ok`, `exception_counts`) in SQLite so `/health` and `/api/health` report accurate state across split dashboard/WSGI processes.
-- [ ] **OPS-03**: Add automated tests for `YFinanceProvider` rate-limit/lock-isolation behavior, `check_health()` staleness tripping, and SQLite-backed cross-process `/health` reporting.
+- [x] **OPS-01**: Add a production WSGI server (`gunicorn` on Linux/Docker, `waitress` compatible on Windows) to `requirements.txt`, update `cloud/tradng-ai.service` and `docker/Dockerfile` to run WSGI (`app.dashboard:get_app()`), and decouple the `TradingEngine` daemon process from multi-worker HTTP serving so workers never spawn duplicate engines.
+- [x] **OPS-02**: Persist engine heartbeat and health telemetry (`last_cycle_at`, `data_ok`, `exception_counts`) in SQLite so `/health` and `/api/health` report accurate state across split dashboard/WSGI processes.
+- [x] **OPS-03**: Add automated tests for `YFinanceProvider` rate-limit/lock-isolation behavior, `check_health()` staleness tripping, and SQLite-backed cross-process `/health` reporting.
 
 ### F&O Desk Strategy & Pricing Realism
 
@@ -100,13 +100,13 @@ Which phases cover which requirements.
 | CORE-04 | Phase 1 | Skipped / Deferred |
 | CORE-05 | Phase 1 | Skipped / Deferred |
 | CORE-06 | Phase 1 | Skipped / Deferred |
-| DATA-01 | Phase 2 | Pending |
-| DATA-02 | Phase 2 | Pending |
-| DATA-03 | Phase 2 | Pending |
-| DATA-04 | Phase 2 | Pending |
-| OPS-01 | Phase 2 | Pending |
-| OPS-02 | Phase 2 | Pending |
-| OPS-03 | Phase 2 | Pending |
+| DATA-01 | Phase 2 | Complete |
+| DATA-02 | Phase 2 | Complete |
+| DATA-03 | Phase 2 | Complete |
+| DATA-04 | Phase 2 | Complete |
+| OPS-01 | Phase 2 | Complete |
+| OPS-02 | Phase 2 | Complete |
+| OPS-03 | Phase 2 | Complete |
 | FNO-01 | Phase 3 | Pending |
 | FNO-02 | Phase 3 | Pending |
 | FNO-03 | Phase 3 | Pending |

@@ -1,12 +1,13 @@
 [Unit]
-Description=Tradng-Ai Multi-Desk Trading Platform & Dashboard
-After=network.target
+Description=Tradng-Ai Multi-Desk Dashboard (WSGI)
+After=network.target tradng-ai-engine.service
+Wants=tradng-ai-engine.service
 
 [Service]
 Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/Tradng-Ai
-ExecStart=/home/ubuntu/Tradng-Ai/.venv/bin/python run.py --live
+ExecStart=/home/ubuntu/Tradng-Ai/.venv/bin/gunicorn -w 2 --threads 4 -b 0.0.0.0:5000 "app.dashboard:get_app()"
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1

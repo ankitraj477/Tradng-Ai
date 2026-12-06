@@ -32,6 +32,7 @@ from .accounting import portfolio_metrics
 from .runtime import preflight
 from .intraday.timing import IntradayTimingManager
 from .ops.kill_switch import CentralKillSwitch
+from .ops.alerts import build_alert_manager
 
 
 class TradingEngine:
@@ -117,6 +118,7 @@ class TradingEngine:
             archive=self.news_archive,
             resolver=self.symbol_resolver,
             classifier=self.news_classifier,
+            blocking_default=False,
         )
 
         self.global_scanner = GlobalMarketScanner(self.provider)
@@ -165,11 +167,13 @@ class TradingEngine:
 
         self.timing = IntradayTimingManager()
 
+        self.alerts = build_alert_manager(self.cfg)
         self.kill_switch = CentralKillSwitch(
             self.db,
             self.exec,
             self.provider,
             self.cfg,
+            alert_manager=self.alerts,
         )
 
         self.preflight = preflight(
@@ -185,9 +189,9 @@ class TradingEngine:
         from .swing.runner import SwingDeskRunner
         from .fno.runner import FnoDeskRunner
 
-        self.intraday_desk = IntradayDeskRunner(self.db, self.provider, self.cfg, news_archive=self.news_archive)
-        self.swing_desk = SwingDeskRunner(self.db, self.provider, self.cfg, news_archive=self.news_archive)
-        self.fno_desk = FnoDeskRunner(self.db, self.provider, self.cfg)
+        self.intraday_desk = IntradayDeskRunner(self.db, self.provider, self.cfg, news_archive=self.news_archive, risk_manager=self.risk)
+        self.swing_desk = SwingDeskRunner(self.db, self.provider, self.cfg, news_archive=self.news_archive, risk_manager=self.risk)
+        self.fno_desk = FnoDeskRunner(self.db, self.provider, self.cfg, risk_manager=self.risk)
 
     # ======================================================
     # UNIVERSE
@@ -602,8 +606,11 @@ class TradingEngine:
             global_sentiment = global_info.get("sentiment", "NEUTRAL")
             global_summary = global_info.get("summary", "")
 
-            # Fetch pre-market breaking news across markets
-            pre_news = self.news.recent(limit=30) if hasattr(self, "news") else []
+            # Fetch pre-market breaking news non-blockingly across markets
+            try:
+                pre_news = self.news.recent(limit=30, blocking=False) if hasattr(self, "news") else []
+            except TypeError:
+                pre_news = self.news.recent(limit=30) if hasattr(self, "news") else []
 
             self.db.set_market(
                 f"PRE-MARKET ({phase})" if phase == "PRE_OPEN" else "CLOSED",
@@ -651,6 +658,7 @@ class TradingEngine:
                             self.db.log("ERROR", f"F&O desk off-market cycle: {exc!r}")
 
             self.snapshot()
+            self.db.set_last_cycle()
             return
 
         # Reset catch-up flag when market is open
@@ -718,16 +726,19 @@ class TradingEngine:
             return
 
         # --------------------------------------------------
-        # CENTRAL EMERGENCY KILL-SWITCH
+        # CENTRAL EMERGENCY KILL-SWITCH & HEALTH CHECK
         # --------------------------------------------------
 
+        max_stale = float((self.cfg.get("market") or {}).get("data_max_age_seconds", 420))
+        health_ok, health_reason = self.kill_switch.check_health(max_stale_seconds=max_stale)
         tripped, kill_reason = self.kill_switch.is_tripped()
-        if tripped:
+        if tripped or not health_ok:
             self.db.log(
                 "ERROR",
-                f"CENTRAL KILL-SWITCH ACTIVE: {kill_reason}. Trading halted.",
+                f"CENTRAL KILL-SWITCH ACTIVE: {kill_reason or health_reason}. Trading halted.",
             )
             self.snapshot()
+            self.db.set_last_cycle()
             return
 
         # --------------------------------------------------
@@ -1069,8 +1080,12 @@ class TradingEngine:
                         if desks_cfg.get("enabled", False):
                             if desks_cfg.get("swing", False):
                                 self.swing_desk.position_manager.manage()
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    self.db.count_exception("protection")
+                    self.db.log("ERROR", f"FastEquityMonitor protection error: {exc!r}")
+                except Exception:
+                    pass
             time.sleep(3)
 
     # ======================================================
@@ -1080,6 +1095,9 @@ class TradingEngine:
     def run_forever(self):
 
         next_decision = time.time()
+        next_health_check = 0.0
+        if hasattr(self.news, "start_background_worker"):
+            self.news.start_background_worker()
         self.start_fast_equity_monitor()
         if hasattr(self, "fno_desk") and self.fno_desk and self.cfg.get("desks", {}).get("enabled", False) and self.cfg.get("desks", {}).get("fno", False):
             self.fno_desk.start_fast_monitor()
@@ -1112,6 +1130,17 @@ class TradingEngine:
             )
 
             now = time.time()
+
+            if now >= next_health_check:
+                try:
+                    if not self.cfg.get("live_data") or market_open():
+                        self.kill_switch.check_health(
+                            max_stale_seconds=float((self.cfg.get("market") or {}).get("data_max_age_seconds", 420))
+                        )
+                except Exception as exc:
+                    self.db.count_exception("protection")
+                    self.db.log("ERROR", f"Watchdog health check: {exc!r}")
+                next_health_check = now + 30.0
 
             # --------------------------------------------------
             # FULL AI DECISION CYCLE
@@ -1156,7 +1185,7 @@ class TradingEngine:
                                     self.fno_desk.position_manager.manage()
 
                 except Exception as exc:
-
+                    self.db.count_exception("protection")
                     self.db.log(
                         "ERROR",
                         "Protection loop: "
@@ -1178,12 +1207,21 @@ class TradingEngine:
 
 
 if __name__ == "__main__":
+    import argparse
     import sys
+    from .logger import setup_logging
     from .ops.instance_lock import SingleInstanceLock
+
+    parser = argparse.ArgumentParser(description="Tradng-Ai Autonomous Trading Engine Daemon")
+    parser.add_argument("--live", action="store_true", help="use live market data provider")
+    parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    args = parser.parse_args()
+
+    setup_logging(log_level=args.log_level)
     lock = SingleInstanceLock()
     if not lock.acquire():
         print("[WARNING] Another Tradng-Ai engine is already running. Exiting duplicate instance.")
         sys.exit(0)
 
-    engine = TradingEngine()
+    engine = TradingEngine(live=args.live)
     engine.run_forever()
