@@ -16,6 +16,122 @@ from .auth import is_authorized
 overview_bp = Blueprint("overview", __name__)
 
 
+def _compute_fno_greeks(fno_positions, fno_chain):
+    """Aggregate net Black-Scholes Greeks across live open F&O positions."""
+    net_delta = 0.0
+    net_theta = 0.0
+    net_gamma = 0.0
+    net_vega = 0.0
+    if not fno_positions or not fno_chain:
+        return {
+            "net_delta": 0.0,
+            "net_theta": 0.0,
+            "net_gamma": 0.0,
+            "net_vega": 0.0,
+        }
+    iv = fno_chain.get_iv() if hasattr(fno_chain, "get_iv") else 0.15
+    spots = {}
+    for pos in fno_positions:
+        sym = str(pos.get("symbol", "")).upper()
+        idx = "BANKNIFTY" if "BANKNIFTY" in sym else "NIFTY"
+        if idx not in spots:
+            try:
+                spots[idx] = float(fno_chain.get_spot_price(idx) or 0.0)
+            except Exception:
+                spots[idx] = 0.0
+        spot = spots[idx]
+        expiry = pos.get("expiry_date") or ""
+        legs = pos.get("legs") or []
+        if not legs and pos.get("legs_info"):
+            try:
+                decoded = json.loads(pos["legs_info"])
+                if isinstance(decoded, list):
+                    legs = decoded
+            except Exception:
+                legs = []
+        if not legs and pos.get("strike_price") and pos.get("option_type"):
+            side = str(pos.get("side", "LONG")).upper()
+            act = "BUY" if side in ("LONG", "BUY") else "SELL"
+            legs = [{
+                "action": act,
+                "type": str(pos.get("option_type")).upper(),
+                "strike": float(pos["strike_price"]),
+                "qty": int(pos.get("qty") or 1),
+            }]
+        if legs and spot > 0 and expiry:
+            try:
+                if len(legs) > 1:
+                    priced = fno_chain.price_structure(idx, legs, expiry_date=expiry, spot=spot, iv=iv)
+                    net_delta += float(priced.get("delta") or 0.0)
+                    net_theta += float(priced.get("theta_daily") or 0.0) * max(1, int(pos.get("qty") or 1))
+                    net_gamma += float(priced.get("gamma") or 0.0)
+                    net_vega += float(priced.get("vega") or 0.0)
+                else:
+                    leg = legs[0]
+                    priced = fno_chain.price_leg(
+                        idx,
+                        float(leg.get("strike") or pos.get("strike_price") or spot),
+                        str(leg.get("type") or pos.get("option_type") or "CE").upper(),
+                        expiry_date=expiry,
+                        spot=spot,
+                        iv=iv,
+                        action=str(leg.get("action") or "BUY").upper(),
+                    )
+                    sign = 1.0 if str(leg.get("action") or "BUY").upper() == "BUY" else -1.0
+                    qty = int(pos.get("qty") or 1)
+                    net_delta += sign * float(priced.get("delta") or 0.0)
+                    net_theta += sign * float(priced.get("theta_daily") or 0.0) * qty
+                    net_gamma += sign * float(priced.get("gamma") or 0.0)
+                    net_vega += sign * float(priced.get("vega") or 0.0)
+            except Exception:
+                pass
+    return {
+        "net_delta": round(net_delta, 4),
+        "net_theta": round(net_theta, 2),
+        "net_gamma": round(net_gamma, 6),
+        "net_vega": round(net_vega, 2),
+    }
+
+
+def _swing_live_candidates(db):
+    """Build real Swing CNC candidates from pending AMOs and recent Swing decisions."""
+    out = []
+    seen = set()
+    try:
+        for o in (db.pending_orders() if hasattr(db, "pending_orders") else []):
+            if str(o.get("product_type", "")).upper() != "SWING":
+                continue
+            sym = o.get("symbol")
+            if sym and sym not in seen:
+                seen.add(sym)
+                out.append({
+                    "symbol": sym,
+                    "sector": "NSE EQ",
+                    "price": float(o.get("price") or 0.0),
+                    "strategy": o.get("strategy") or "Swing 20 EMA Pullback",
+                    "status": "AMO_QUEUED",
+                    "trend": "Stage-2",
+                })
+        for d in (db.decisions(30) if hasattr(db, "decisions") else []):
+            strat = str(d.get("strategy") or "")
+            if "swing" in strat.lower() or "stage-2" in strat.lower():
+                sym = d.get("symbol")
+                if sym and sym not in seen:
+                    seen.add(sym)
+                    out.append({
+                        "symbol": sym,
+                        "sector": "NSE EQ",
+                        "price": 0.0,
+                        "strategy": strat,
+                        "status": str(d.get("risk_decision") or "QUALIFIED"),
+                        "trend": "Stage-2",
+                        "confidence": d.get("confidence"),
+                    })
+    except Exception:
+        pass
+    return out
+
+
 def _holding_minutes(opened_at):
     if not opened_at:
         return 0
@@ -214,12 +330,15 @@ def state():
     fno_chain = IndexChainManager(provider)
     fno_expiry = fno_chain.get_next_expiry()
     fno_pcr = fno_chain.estimate_pcr("NIFTY")
+    fno_greeks = _compute_fno_greeks(positions_fno, fno_chain)
 
     pending_all = db.pending_orders() if hasattr(db, "pending_orders") else []
     orders_fno = [o for o in pending_all if str(o.get("product_type", "")).upper() == "FNO"]
+    live_candidates = _swing_live_candidates(db)
+    is_light = str(request.args.get("light", "0")).lower() in ("1", "true", "yes")
 
     # News Archive Intel
-    recent_news_raw = news_archive.get_recent(limit=35) if news_archive else []
+    recent_news_raw = [] if is_light else (news_archive.get_recent(limit=35) if news_archive else [])
     news_stats = news_archive.get_news_summary_today() if news_archive else {"total": 0, "positive": 0, "negative": 0, "neutral": 0}
     enriched_news = []
     now_ts = datetime.now(timezone.utc)
@@ -269,15 +388,25 @@ def state():
             "takeaway": takeaway
         })
 
-    return jsonify({
+    total_capital = round(float(metrics["equity"]), 2)
+    allocated_capital = {
+        "intraday": round(total_capital * (float(alloc.get("intraday", 0.0)) / 100.0), 2),
+        "swing": round(total_capital * (float(alloc.get("swing", 0.0)) / 100.0), 2),
+        "fno": round(total_capital * (float(alloc.get("fno", 0.0)) / 100.0), 2),
+    }
+
+    payload = {
         "version": __version__,
         "paper_only": True,
+        "light": is_light,
         "auto_trading": db.is_auto_trading_enabled(),
         "total_pnl": pnl,
         "margin_used": metrics["reserved_margin"],
         "margin_locked": metrics["reserved_margin"],
         "portfolio": metrics["equity"],
         "equity": metrics["equity"],
+        "total_capital": total_capital,
+        "allocated_capital": allocated_capital,
         "cash": metrics["cash"],
         "available_cash": metrics["available_cash"],
         "long_value": metrics["long_value"],
@@ -307,25 +436,59 @@ def state():
         "positions_intraday": positions_intra,
         "positions_swing": positions_swing,
         "positions_fno": positions_fno,
-        "trades": trades,
-        "trades_intraday": trades_intra,
-        "trades_swing": trades_swing,
-        "trades_fno": trades_fno,
         "decisions": decisions,
+        "candidates": live_candidates,
         "market": market,
         "learning": learning.recommendation() if learning else {"recommended_strategy": "Momentum", "confidence_multiplier": 1.0},
         "market_phase": market_phase(),
         "fno_expiry": fno_expiry,
         "fno_pcr": fno_pcr,
+        "fno_greeks": fno_greeks,
         "market_open": market_open(),
-        "orders": db.orders(50),
+        "orders": [] if is_light else db.orders(50),
         "pending_orders": pending_all,
         "orders_fno": orders_fno,
         "updated_at": now_ist().isoformat(),
-        "equity_curve": db.equity(),
-        "news": enriched_news,
-        "news_stats": news_stats
-    })
+        "news_stats": news_stats,
+    }
+    if not is_light:
+        payload["trades"] = trades
+        payload["trades_intraday"] = trades_intra
+        payload["trades_swing"] = trades_swing
+        payload["trades_fno"] = trades_fno
+        payload["equity_curve"] = db.equity()[-120:]
+        payload["news"] = enriched_news
+    return jsonify(payload)
+
+
+@overview_bp.route("/api/news", methods=["GET"])
+def get_news():
+    news_archive = current_app.config.get("NEWS_ARCHIVE")
+    recent_news_raw = news_archive.get_recent(limit=35) if news_archive else []
+    news_stats = news_archive.get_news_summary_today() if news_archive else {"total": 0, "positive": 0, "negative": 0, "neutral": 0}
+    now_ts = datetime.now(timezone.utc)
+    enriched = []
+    for n in recent_news_raw:
+        pub_iso = n.get("published_at", "")
+        ist_pub_str = ""
+        if pub_iso:
+            try:
+                dt_val = datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))
+                ist_pub_str = dt_val.astimezone(IST).strftime("%I:%M %p IST")
+            except Exception:
+                pass
+        enriched.append({
+            "item_hash": n.get("item_hash"),
+            "source": n.get("source"),
+            "title": n.get("title"),
+            "url": n.get("url"),
+            "published_at": pub_iso,
+            "published_ist": ist_pub_str,
+            "sentiment": str(n.get("sentiment", "NEUTRAL")).upper(),
+            "materiality": str(n.get("materiality", "UNKNOWN")).upper(),
+            "symbols": n.get("symbols", []),
+        })
+    return jsonify({"news": enriched, "news_stats": news_stats})
 
 
 @overview_bp.route("/api/orders", methods=["GET"])

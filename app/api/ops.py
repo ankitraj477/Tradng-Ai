@@ -53,7 +53,7 @@ def emergency_flatten():
     payload = request.get_json(silent=True) or {}
     reason = payload.get("reason", "Dashboard Emergency Flatten")
     closed = ks.flatten_portfolio(reason=reason)
-    return jsonify({"status": "flattened", "closed_positions": closed})
+    return jsonify({"status": "flattened", "closed_positions": closed, "closed_count": closed})
 
 
 @ops_bp.route("/api/kill-switch/reset", methods=["POST"])

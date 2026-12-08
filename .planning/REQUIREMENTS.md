@@ -54,12 +54,12 @@ Requirements for v1.0 multi-desk live strategy hardening, production reliability
 
 ### Dashboard Wiring, API Parity & Paper-Forward Verification
 
-- [ ] **UI-01**: Fix `/api/state` vs frontend field mismatches in `web/static/js/modules/overview.js` (`equity_curve` vs `equity_history`) and `web/static/js/modules/fno.js` (`fno_pcr` vs `nifty_pcr`, live `netDelta` rendering, signed `netTheta` formatting).
-- [ ] **UI-02**: Replace static mock payloads in `app/api/fno.py` (`active_spreads`, `greeks`), `app/api/swing.py` (`candidates`), and `app/api/intraday.py` (`strategy_radar`) with live SQLite positions, scanner candidates, and computed portfolio Greeks.
-- [ ] **UI-03**: Align `total_capital` and `allocated_capital` calculations across `/api/desks/fno/state`, `/api/desks/intraday/state`, `/api/desks/swing/state`, and `/api/state` using `app/accounting.py:portfolio_metrics()`.
-- [ ] **UI-04**: Guard `fetchState()` polling in `web/static/js/app.js` with `AbortController` / an in-flight mutex and offload heavy `equity_curve`, `news`, and historical `trades` queries from the 2-second poll path.
-- [ ] **VER-01**: Add automated Flask API and browser/UI regression tests verifying live desk endpoint schemas, zero mock payloads, capital-allocation parity, chart/F&O rendering, and `GET`/`POST` authorization.
-- [ ] **VER-02**: Execute an end-to-end multi-desk paper-trading dry run and Oracle Cloud VM / Docker verification checklist covering systemd service startup, WSGI serving, `/health`, kill-switch flatten/reset, paper-only preflight, and daily report generation.
+- [x] **UI-01**: Fix `/api/state` vs frontend field mismatches in `web/static/js/modules/overview.js` (`equity_curve` vs `equity_history`) and `web/static/js/modules/fno.js` (`fno_pcr` vs `nifty_pcr`, live `netDelta` rendering, signed `netTheta` formatting).
+- [x] **UI-02**: Replace static mock payloads in `app/api/fno.py` (`active_spreads`, `greeks`), `app/api/swing.py` (`candidates`), and `app/api/intraday.py` (`strategy_radar`) with live SQLite positions, scanner candidates, and computed portfolio Greeks.
+- [x] **UI-03**: Align `total_capital` and `allocated_capital` calculations across `/api/desks/fno/state`, `/api/desks/intraday/state`, `/api/desks/swing/state`, and `/api/state` using `app/accounting.py:portfolio_metrics()`.
+- [x] **UI-04**: Guard `fetchState()` polling in `web/static/js/app.js` with `AbortController` / an in-flight mutex and offload heavy `equity_curve`, `news`, and historical `trades` queries from the 2-second poll path.
+- [x] **VER-01**: Add automated Flask API and browser/UI regression tests verifying live desk endpoint schemas, zero mock payloads, capital-allocation parity, chart/F&O rendering, and `GET`/`POST` authorization.
+- [x] **VER-02**: Execute an end-to-end multi-desk paper-trading dry run and Oracle Cloud VM / Docker verification checklist covering systemd service startup, WSGI serving, `/health`, kill-switch flatten/reset, paper-only preflight, and daily report generation.
 
 ## v2 Requirements
 

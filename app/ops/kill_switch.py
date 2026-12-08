@@ -159,14 +159,18 @@ class CentralKillSwitch:
                     from ..swing.execution import SwingExecution
                     swing_exec = SwingExecution(self.db, self.cfg)
                     closed_ok = bool(swing_exec.close(sym, price, f"EMERGENCY FLATTEN: {reason}", force=True))
-                elif self.execution:
+                else:
+                    exec_engine = self.execution
+                    if exec_engine is None:
+                        from ..execution import PaperExecution
+                        exec_engine = PaperExecution(self.db, self.cfg)
                     try:
-                        res = self.execution.close(sym, price, f"EMERGENCY FLATTEN: {reason}", "", force=True)
+                        res = exec_engine.close(sym, price, f"EMERGENCY FLATTEN: {reason}", "", force=True)
                     except TypeError:
                         try:
-                            res = self.execution.close(sym, price, f"EMERGENCY FLATTEN: {reason}", "")
+                            res = exec_engine.close(sym, price, f"EMERGENCY FLATTEN: {reason}", "")
                         except TypeError:
-                            res = self.execution.close(sym, price, f"EMERGENCY FLATTEN: {reason}")
+                            res = exec_engine.close(sym, price, f"EMERGENCY FLATTEN: {reason}")
                     if res is not False:
                         closed_ok = True
                 if closed_ok:

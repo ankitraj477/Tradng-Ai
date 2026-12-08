@@ -243,10 +243,14 @@ function updateOverviewTab(data) {
     // 5. Update All Cards Grid
     renderAllPositions(positions);
 
-    // 6. Update Equity Chart if history provided
-    if (data.equity_history && Array.isArray(data.equity_history) && equityChartInstance) {
-        const labels = data.equity_history.map(item => item.time ? item.time.slice(11, 19) : '');
-        const values = data.equity_history.map(item => Number(item.equity || 0));
+    // 6. Update Equity Chart from live SQLite equity_curve (with equity_history fallback)
+    const eqSeries = Array.isArray(data.equity_curve) ? data.equity_curve : (Array.isArray(data.equity_history) ? data.equity_history : null);
+    if (eqSeries && equityChartInstance) {
+        const labels = eqSeries.map(item => {
+            const rawTs = String(item.created_at || item.time || '');
+            return rawTs.length >= 16 ? rawTs.slice(5, 16).replace('T', ' ') : rawTs;
+        });
+        const values = eqSeries.map(item => Number(item.value !== undefined ? item.value : (item.equity || 0)));
         equityChartInstance.data.labels = labels;
         equityChartInstance.data.datasets[0].data = values;
         equityChartInstance.update('none');

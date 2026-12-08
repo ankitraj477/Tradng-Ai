@@ -22,10 +22,14 @@ function updateFnoTab(data) {
         fnoMargin += isLongBuy
             ? (Number(pos.entry_price || 0) * Number(pos.qty || 1))
             : Number(pos.entry_cost || 0);
-        // Theta decay positive for credit spreads, negative carry for long option buys
         const thetaAmt = Math.abs(Number(pos.entry_price || 0) * 0.015 * Number(pos.qty || 1));
         netTheta += isLongBuy ? -thetaAmt : thetaAmt;
     });
+
+    if (data.fno_greeks && typeof data.fno_greeks === 'object') {
+        if (data.fno_greeks.net_delta !== undefined) netDelta = Number(data.fno_greeks.net_delta);
+        if (data.fno_greeks.net_theta !== undefined) netTheta = Number(data.fno_greeks.net_theta);
+    }
 
     const allTrades = data.trades || [];
     const fnoTrades = allTrades.filter(t => String(t.product_type || '').toUpperCase() === 'FNO');
@@ -50,16 +54,17 @@ function updateFnoTab(data) {
     const marginEl = document.getElementById('val-fno-margin');
     if (marginEl) marginEl.textContent = formatINR(fnoMargin);
 
+    const thetaSign = netTheta >= 0 ? '+' : '-';
     const thetaEl = document.getElementById('val-fno-theta');
-    if (thetaEl) thetaEl.textContent = '+' + formatINR(netTheta) + ' / day';
+    if (thetaEl) thetaEl.textContent = `${thetaSign}${formatINR(Math.abs(netTheta))} / day`;
 
-    // PCR Sentiment
-    const pcr = data.nifty_pcr || 1.15;
+    // Live PCR Sentiment from /api/state (fno_pcr with nifty_pcr fallback)
+    const pcr = Number(data.fno_pcr !== undefined ? data.fno_pcr : (data.nifty_pcr !== undefined ? data.nifty_pcr : 1.0));
     const pcrEl = document.getElementById('val-fno-pcr');
     const pcrDescEl = document.getElementById('val-fno-pcr-desc');
     const pcrPill = document.getElementById('val-fno-pcr-pill');
 
-    if (pcrEl) pcrEl.textContent = Number(pcr).toFixed(2);
+    if (pcrEl) pcrEl.textContent = pcr.toFixed(2);
     if (pcrDescEl) {
         pcrDescEl.textContent = pcr > 1.25 ? "Bullish Sentiment" : (pcr < 0.75 ? "Bearish Sentiment" : "Neutral Balanced");
     }
@@ -67,12 +72,12 @@ function updateFnoTab(data) {
         pcrPill.className = 'pill ' + (pcr > 1.25 ? 'pill-emerald' : (pcr < 0.75 ? 'pill-rose' : 'pill-cyan'));
     }
 
-    // 2. Greeks Meters
+    // 2. Live Greeks Meters
     const deltaEl = document.getElementById('greek-delta');
     if (deltaEl) deltaEl.textContent = (netDelta >= 0 ? '+' : '') + netDelta.toFixed(2);
 
     const thetaMeterEl = document.getElementById('greek-theta');
-    if (thetaMeterEl) thetaMeterEl.textContent = '+' + formatINR(netTheta);
+    if (thetaMeterEl) thetaMeterEl.textContent = `${thetaSign}${formatINR(Math.abs(netTheta))}`;
 
     const dteEl = document.getElementById('greek-dte');
     if (dteEl && fnoPositions.length > 0 && fnoPositions[0].expiry_date) {

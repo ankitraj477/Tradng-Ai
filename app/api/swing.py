@@ -4,8 +4,9 @@ Provides dedicated metrics, multi-day delivery positions, ATR trailing stops, an
 """
 from datetime import datetime, timezone
 from flask import Blueprint, jsonify, current_app
+from ..accounting import portfolio_metrics
 from ..market_hours import now_ist, IST, market_phase, market_open
-from .overview import _enrich_trade
+from .overview import _enrich_trade, _swing_live_candidates
 
 swing_bp = Blueprint("swing", __name__, url_prefix="/api/desks/swing")
 
@@ -56,9 +57,12 @@ def swing_state():
     ]
     enriched_trades = [_enrich_trade(t) for t in raw_trades]
 
+    cfg = current_app.config.get("CFG", {})
+    short_margin_pct = float(cfg.get("execution", {}).get("short_margin_pct", 0.25))
+    metrics = portfolio_metrics(account, all_positions, short_margin_pct)
+    total_capital = round(float(metrics["equity"]), 2)
     alloc = db.get_capital_allocation()
-    total_capital = float(account.get("cash", 100000.0)) + sum(float(p.get("market_value", 0)) for p in all_positions)
-    swing_allocated_cap = round(total_capital * (alloc.get("swing", 40.0) / 100.0), 2)
+    swing_allocated_cap = round(total_capital * (float(alloc.get("swing", 40.0)) / 100.0), 2)
     invested_value = sum(float(p.get("market_value", 0)) for p in swing_positions)
     unrealized_pnl = sum(float(p.get("pnl", 0)) for p in swing_positions)
     realized_pnl = sum(float(t.get("pnl", 0)) for t in enriched_trades if "pnl" in t)
@@ -67,19 +71,16 @@ def swing_state():
     if swing_positions:
         avg_holding = round(sum(p.get("holding_days", 0) for p in swing_positions) / len(swing_positions), 1)
 
-    # Scanner radar candidates (curated NIFTY 500 setups)
-    candidates = [
-        {"symbol": "BEL.NS", "setup": "Stage 2 Cup & Handle Breakout", "pivot": 315.50, "atr": 7.20, "score": 92, "status": "PIVOT_ALERT"},
-        {"symbol": "HAL.NS", "setup": "Pullback to 21 EMA Support", "pivot": 4450.00, "atr": 85.00, "score": 88, "status": "ACCUMULATION"},
-        {"symbol": "TRENT.NS", "setup": "Multi-Week Base High Consolidation", "pivot": 7250.00, "atr": 140.00, "score": 94, "status": "BREAKOUT_PENDING"},
-        {"symbol": "DIXON.NS", "setup": "Volume Contraction Pattern (VCP)", "pivot": 14900.00, "atr": 280.00, "score": 85, "status": "WATCHLIST"}
-    ]
+    # Live scanner / queued candidates from DB (zero static mock symbols)
+    candidates = _swing_live_candidates(db)
 
     return jsonify({
         "desk": "SWING_CNC",
         "market_phase": market_phase(),
         "market_open": market_open(),
+        "total_capital": total_capital,
         "metrics": {
+            "total_capital": total_capital,
             "allocated_capital": swing_allocated_cap,
             "invested_value": round(invested_value, 2),
             "unrealized_pnl": round(unrealized_pnl, 2),
@@ -107,11 +108,6 @@ def get_swing_positions():
 
 @swing_bp.route("/candidates", methods=["GET"])
 def get_swing_candidates():
-    candidates = [
-        {"symbol": "BEL.NS", "setup": "Stage 2 Cup & Handle Breakout", "pivot": 315.50, "atr": 7.20, "score": 92, "status": "PIVOT_ALERT"},
-        {"symbol": "HAL.NS", "setup": "Pullback to 21 EMA Support", "pivot": 4450.00, "atr": 85.00, "score": 88, "status": "ACCUMULATION"},
-        {"symbol": "TRENT.NS", "setup": "Multi-Week Base High Consolidation", "pivot": 7250.00, "atr": 140.00, "score": 94, "status": "BREAKOUT_PENDING"},
-        {"symbol": "DIXON.NS", "setup": "Volume Contraction Pattern (VCP)", "pivot": 14900.00, "atr": 280.00, "score": 85, "status": "WATCHLIST"}
-    ]
-    return jsonify({"candidates": candidates})
+    db = current_app.config["DB"]
+    return jsonify({"candidates": _swing_live_candidates(db)})
 

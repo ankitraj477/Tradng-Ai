@@ -116,20 +116,7 @@ function renderScannerRadar(candidates) {
     if (!tbody) return;
 
     if (!candidates || candidates.length === 0) {
-        // High quality priority liquid benchmarks preview if empty
-        const sampleSymbols = ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS"];
-        tbody.innerHTML = sampleSymbols.map(sym => `
-            <tr>
-                <td class="font-mono"><strong>${sym}</strong></td>
-                <td><span class="pill pill-cyan">NSE LargeCap</span></td>
-                <td class="font-mono">Active Feed</td>
-                <td class="font-mono text-up">&gt; ₹50 Cr ADTV</td>
-                <td class="font-mono">52.4</td>
-                <td><span class="pill pill-emerald">Above 200 EMA</span></td>
-                <td><span class="pill pill-cyan">Pullback Ready</span></td>
-                <td><span class="pill pill-indigo">Radar Active</span></td>
-            </tr>
-        `).join('');
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">No Stage-2 Swing CNC candidates queued or triggered yet in this cycle.</td></tr>`;
         return;
     }
 

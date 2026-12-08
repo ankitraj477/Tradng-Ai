@@ -6,12 +6,17 @@
 let currentTab = 'overview';
 let lastStateData = null;
 let activeDetailPositionKey = null;
+let pollInFlight = false;
+let pollAbortController = null;
+let heavyAbortController = null;
+let hasLoadedInitialFullState = false;
 
 // Initialize on DOM Ready
 document.addEventListener('DOMContentLoaded', () => {
     initEquityChart();
-    fetchState();
-    setInterval(fetchState, 2000);
+    fetchState(true);
+    setInterval(() => fetchState(false), 2000);
+    setInterval(fetchHeavyHistory, 12000);
     setInterval(updateClock, 1000);
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
@@ -54,27 +59,96 @@ function switchDeskTab(tabName) {
 // 2. Real-Time State Polling Engine
 // ----------------------------------------------------------------------
 
-async function fetchState() {
+async function fetchState(forceFull = false) {
+    if (pollInFlight) {
+        return;
+    }
+    pollInFlight = true;
+    if (pollAbortController) {
+        try { pollAbortController.abort(); } catch (e) {}
+    }
+    pollAbortController = new AbortController();
+
+    const useFull = forceFull || !hasLoadedInitialFullState;
+    const url = useFull ? '/api/state' : '/api/state?light=1';
+
     try {
-        const res = await fetch('/api/state');
+        const res = await fetch(url, { signal: pollAbortController.signal });
         if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
         const data = await res.json();
-        lastStateData = data;
+        if (useFull) {
+            hasLoadedInitialFullState = true;
+            lastStateData = data;
+        } else {
+            lastStateData = {
+                ...(lastStateData || {}),
+                ...data,
+                trades: data.trades || (lastStateData ? lastStateData.trades : []),
+                trades_intraday: data.trades_intraday || (lastStateData ? lastStateData.trades_intraday : []),
+                trades_swing: data.trades_swing || (lastStateData ? lastStateData.trades_swing : []),
+                trades_fno: data.trades_fno || (lastStateData ? lastStateData.trades_fno : []),
+                equity_curve: data.equity_curve || (lastStateData ? lastStateData.equity_curve : []),
+                news: data.news || (lastStateData ? lastStateData.news : []),
+            };
+        }
 
         // 1. Update Header Status
-        updateHeader(data);
+        updateHeader(lastStateData);
 
         // 2. Dispatch to Active and Registered Modules
-        dispatchTabUpdates(data);
+        dispatchTabUpdates(lastStateData);
 
         // 3. Keep Position Detail Modal synced live if open
         if (activeDetailPositionKey) {
             renderPositionDetailModal(activeDetailPositionKey.symbol, activeDetailPositionKey.productType);
         }
     } catch (err) {
+        if (err && err.name === 'AbortError') {
+            return;
+        }
         console.error('State poll failed:', err);
         const pulse = document.getElementById('market-phase-badge');
         if (pulse) pulse.textContent = 'RECONNECTING...';
+    } finally {
+        pollInFlight = false;
+    }
+}
+
+async function fetchHeavyHistory() {
+    if (!hasLoadedInitialFullState) return;
+    if (heavyAbortController) {
+        try { heavyAbortController.abort(); } catch (e) {}
+    }
+    heavyAbortController = new AbortController();
+    const signal = heavyAbortController.signal;
+    try {
+        const [eqRes, trRes, nwRes] = await Promise.all([
+            fetch('/api/equity', { signal }),
+            fetch('/api/trades', { signal }),
+            fetch('/api/news', { signal }),
+        ]);
+        const patch = {};
+        if (eqRes.ok) {
+            const eqJson = await eqRes.json();
+            if (Array.isArray(eqJson.equity_curve)) patch.equity_curve = eqJson.equity_curve;
+        }
+        if (trRes.ok) {
+            const trJson = await trRes.json();
+            if (Array.isArray(trJson.trades)) patch.trades = trJson.trades;
+        }
+        if (nwRes.ok) {
+            const nwJson = await nwRes.json();
+            if (Array.isArray(nwJson.news)) patch.news = nwJson.news;
+            if (nwJson.news_stats) patch.news_stats = nwJson.news_stats;
+        }
+        if (lastStateData && Object.keys(patch).length > 0) {
+            lastStateData = { ...lastStateData, ...patch };
+            dispatchTabUpdates(lastStateData);
+        }
+    } catch (err) {
+        if (err && err.name !== 'AbortError') {
+            console.debug('Background history sync skipped:', err);
+        }
     }
 }
 

@@ -4,7 +4,9 @@ Provides dedicated metrics, positions, auto-squareoff countdown, and strategy ra
 """
 from datetime import datetime, timezone
 from flask import Blueprint, jsonify, current_app
+from ..accounting import portfolio_metrics
 from ..market_hours import now_ist, IST, market_phase, market_open
+from ..intraday.timing import IntradayTimingManager
 from .overview import _enrich_trade, _holding_minutes
 
 intraday_bp = Blueprint("intraday", __name__, url_prefix="/api/desks/intraday")
@@ -12,7 +14,7 @@ intraday_bp = Blueprint("intraday", __name__, url_prefix="/api/desks/intraday")
 
 def _seconds_until_squareoff():
     ist_now = now_ist()
-    target_dt = ist_now.replace(hour=15, minute=15, second=0, microsecond=0)
+    target_dt = ist_now.replace(hour=15, minute=10, second=0, microsecond=0)
     secs = int((target_dt - ist_now).total_seconds())
     return max(0, secs) if market_open() and secs > 0 else 0
 
@@ -50,10 +52,12 @@ def intraday_state():
     ]
     enriched_trades = [_enrich_trade(t) for t in raw_trades]
 
-    # Calculate Intraday Specific Metrics
+    # Calculate Intraday Specific Metrics via unified portfolio_metrics
+    short_margin_pct = float(cfg.get("execution", {}).get("short_margin_pct", 0.25))
+    metrics = portfolio_metrics(account, all_positions, short_margin_pct)
+    total_capital = round(float(metrics["equity"]), 2)
     alloc = db.get_capital_allocation()
-    total_capital = float(account.get("cash", 100000.0)) + sum(float(p.get("market_value", 0)) for p in all_positions)
-    intra_allocated_cap = round(total_capital * (alloc.get("intraday", 40.0) / 100.0), 2)
+    intra_allocated_cap = round(total_capital * (float(alloc.get("intraday", 40.0)) / 100.0), 2)
     intra_unrealized = sum(p.get("pnl", 0.0) for p in intra_positions)
     intra_realized = sum(t.get("pnl", 0.0) for t in enriched_trades if "pnl" in t)
     intra_margin = sum(float(p.get("market_value", 0)) * 0.20 for p in intra_positions)  # 5x leverage approx
@@ -61,13 +65,28 @@ def intraday_state():
     wins = [t for t in enriched_trades if t.get("pnl", 0) > 0]
     win_rate = round((len(wins) / len(enriched_trades) * 100) if enriched_trades else 0.0, 1)
 
+    timing_mgr = IntradayTimingManager()
+    is_open = market_open()
+    can_trade_now = timing_mgr.can_enter(now_ist(), allow_midday=True)
+    rsi2_enabled = bool((cfg.get("intraday") or {}).get("enable_rsi2_mean_reversion", False))
+    active_status = "SCANNING" if (is_open and can_trade_now and float(alloc.get("intraday", 0.0)) > 0) else ("PAUSED_ALLOC_0" if float(alloc.get("intraday", 0.0)) <= 0 else timing_mgr.get_phase())
+
+    strategy_radar = [
+        {"name": "Opening Range Breakout (ORB)", "status": "ACTIVE" if float(alloc.get("intraday", 0.0)) > 0 else "PAUSED", "active_window": "09:30 - 14:45 IST", "signal": active_status},
+        {"name": "VWAP Pullback", "status": "ACTIVE" if float(alloc.get("intraday", 0.0)) > 0 else "PAUSED", "active_window": "09:30 - 14:45 IST", "signal": active_status},
+        {"name": "20-Candle Momentum Breakout", "status": "ACTIVE" if float(alloc.get("intraday", 0.0)) > 0 else "PAUSED", "active_window": "09:30 - 14:45 IST", "signal": active_status},
+        {"name": "RSI-2 Mean Reversion", "status": "ACTIVE" if rsi2_enabled else "DISABLED", "active_window": "13:00 - 14:45 IST", "signal": active_status if rsi2_enabled else "DISABLED_BY_BACKTEST"},
+    ]
+
     return jsonify({
         "desk": "INTRADAY_MIS",
         "market_phase": market_phase(),
-        "market_open": market_open(),
-        "squareoff_time": "15:15 IST",
+        "market_open": is_open,
+        "squareoff_time": "15:10 IST",
         "seconds_to_squareoff": _seconds_until_squareoff(),
+        "total_capital": total_capital,
         "metrics": {
+            "total_capital": total_capital,
             "allocated_capital": intra_allocated_cap,
             "margin_used": round(intra_margin, 2),
             "unrealized_pnl": round(intra_unrealized, 2),
@@ -79,11 +98,7 @@ def intraday_state():
         },
         "positions": intra_positions,
         "trades": enriched_trades,
-        "strategy_radar": [
-            {"name": "Opening Range Breakout (ORB)", "status": "ACTIVE", "active_window": "09:15 - 10:15 IST", "signal": "MONITORING"},
-            {"name": "VWAP Trend Continuation", "status": "ACTIVE", "active_window": "10:00 - 14:30 IST", "signal": "SCANNING"},
-            {"name": "Mean Reversion Exhaustion", "status": "ACTIVE", "active_window": "13:00 - 15:00 IST", "signal": "READY"}
-        ]
+        "strategy_radar": strategy_radar
     })
 
 
