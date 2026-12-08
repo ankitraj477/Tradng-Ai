@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Tradng-Ai PRO v{{ version }} · Institutional Multi-Desk Algorithmic Terminal</title>
     
     <!-- Fonts -->
@@ -51,6 +51,30 @@
         {% include "desks/fno.html" %}
         {% include "desks/risk.html" %}
     </main>
+
+    <!-- Mobile App-Style Bottom Navigation Bar -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile Desk Navigation">
+        <button id="mob-tab-btn-overview" class="mob-nav-btn active" onclick="switchDeskTab('overview')">
+            <span class="mob-nav-icon">🏠</span>
+            <span>Overview</span>
+        </button>
+        <button id="mob-tab-btn-intraday" class="mob-nav-btn" onclick="switchDeskTab('intraday')">
+            <span class="mob-nav-icon">⚡</span>
+            <span>Intraday</span>
+        </button>
+        <button id="mob-tab-btn-swing" class="mob-nav-btn" onclick="switchDeskTab('swing')">
+            <span class="mob-nav-icon">📈</span>
+            <span>Swing</span>
+        </button>
+        <button id="mob-tab-btn-fno" class="mob-nav-btn" onclick="switchDeskTab('fno')">
+            <span class="mob-nav-icon">🎯</span>
+            <span>F&amp;O</span>
+        </button>
+        <button id="mob-tab-btn-risk" class="mob-nav-btn" onclick="switchDeskTab('risk')">
+            <span class="mob-nav-icon">🛡️</span>
+            <span>Risk</span>
+        </button>
+    </nav>
 
     <!-- Emergency Kill-Switch Confirmation Modal -->
     {% include "components/modal_kill_switch.html" %}

@@ -45,7 +45,10 @@
 }
 
 body {
-    background: var(--bg-base);
+    background:
+        radial-gradient(ellipse 80% 45% at 85% -10%, rgba(56, 189, 248, 0.10), transparent 60%),
+        radial-gradient(ellipse 65% 40% at 10% 0%, rgba(99, 102, 241, 0.08), transparent 55%),
+        var(--bg-base);
     color: var(--text-main);
     font-family: var(--font-sans);
     min-height: 100vh;
@@ -53,6 +56,7 @@ body {
     flex-direction: column;
     overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
 }
 
 /* Typography Utilities */
@@ -61,7 +65,10 @@ body {
 .text-cyan { color: var(--cyan) !important; }
 .text-amber { color: var(--amber) !important; }
 .text-faint { color: var(--text-faint) !important; }
-.font-mono { font-family: var(--font-mono) !important; }
+.font-mono {
+    font-family: var(--font-mono) !important;
+    font-variant-numeric: tabular-nums;
+}
 
 /* Header & Navigation */
 header {
@@ -384,22 +391,235 @@ table.fin-table tr:hover td {
     left: 0;
     right: 0;
     bottom: 0;
-    background: rgba(0, 0, 0, 0.75);
-    backdrop-filter: blur(8px);
+    background: rgba(2, 6, 14, 0.80);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     z-index: 1000;
     display: none;
     align-items: center;
     justify-content: center;
-    padding: 20px;
+    padding: 16px;
 }
 
 .modal-content {
-    background: var(--bg-surface);
+    background: linear-gradient(180deg, rgba(16, 25, 42, 0.98), rgba(10, 16, 28, 0.99));
     border: 1px solid rgba(244, 63, 94, 0.4);
     border-radius: var(--radius-lg);
     max-width: 480px;
     width: 100%;
     padding: 24px;
-    box-shadow: 0 0 40px rgba(244, 63, 94, 0.2);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), 0 0 40px rgba(244, 63, 94, 0.16);
+}
+
+/* Beginner Info Tooltip Badge */
+.info-tip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 800;
+    font-family: var(--font-sans);
+    cursor: help;
+    flex-shrink: 0;
+    vertical-align: middle;
+    transition: all 0.15s ease;
+}
+
+.info-tip:hover,
+.info-tip:focus {
+    background: var(--cyan-bg);
+    border-color: rgba(56, 189, 248, 0.5);
+    color: var(--cyan);
+    outline: none;
+}
+
+.info-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%) translateY(4px);
+    width: max-content;
+    max-width: 240px;
+    background: #0f172a;
+    color: #e2e8f0;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    text-transform: none;
+    letter-spacing: 0;
+    white-space: normal;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.6);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    z-index: 500;
+}
+
+.info-tip:hover::after,
+.info-tip:focus::after {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+}
+
+/* Mobile Sticky Bottom Navigation */
+.mobile-bottom-nav {
+    display: none;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 768px) {
+    .header-inner {
+        padding: 10px 14px;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+
+    .logo-icon {
+        width: 32px;
+        height: 32px;
+        font-size: 14px;
+        border-radius: 8px;
+    }
+
+    .brand-text h1 {
+        font-size: 15px;
+    }
+
+    .header-controls {
+        gap: 6px;
+        margin-left: auto;
+    }
+
+    .pulse-indicator,
+    .auto-trade-btn,
+    .btn-kill-switch {
+        padding: 6px 10px;
+        font-size: 11px;
+        min-height: 34px;
+    }
+
+    #clock {
+        display: none !important;
+    }
+
+    .tabs-wrapper {
+        display: none;
+    }
+
+    main {
+        padding: 12px 12px calc(78px + env(safe-area-inset-bottom));
+    }
+
+    .card {
+        padding: 14px;
+        border-radius: var(--radius-md);
+    }
+
+    .card-header {
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+
+    .card-title {
+        font-size: 14px;
+    }
+
+    table.fin-table th,
+    table.fin-table td {
+        padding: 9px 8px;
+        font-size: 12px;
+        white-space: nowrap;
+    }
+
+    .mobile-bottom-nav {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        z-index: 250;
+        background: rgba(10, 16, 28, 0.94);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        border-top: 1px solid var(--border);
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+        gap: 4px;
+    }
+
+    .mob-nav-btn {
+        background: transparent;
+        border: none;
+        color: var(--text-muted);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 6px 2px;
+        border-radius: 10px;
+        font-family: var(--font-sans);
+        font-size: 10px;
+        font-weight: 700;
+        cursor: pointer;
+        min-height: 46px;
+        transition: all 0.15s ease;
+    }
+
+    .mob-nav-btn .mob-nav-icon {
+        font-size: 16px;
+        line-height: 1;
+    }
+
+    .mob-nav-btn.active {
+        color: var(--cyan);
+        background: rgba(56, 189, 248, 0.12);
+    }
+
+    .modal-overlay {
+        padding: 10px;
+        align-items: flex-end;
+    }
+
+    .modal-content {
+        padding: 18px;
+        border-radius: 18px 18px 12px 12px;
+        max-height: 88vh;
+    }
+}
+
+@media (max-width: 480px) {
+    .brand {
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    .header-controls {
+        width: 100%;
+        justify-content: space-between;
+    }
+
+    .info-tip::after {
+        left: 0;
+        transform: translateX(0) translateY(4px);
+        max-width: 200px;
+    }
+
+    .info-tip:hover::after,
+    .info-tip:focus::after {
+        transform: translateX(0) translateY(0);
+    }
 }
 

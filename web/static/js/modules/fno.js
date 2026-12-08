@@ -144,7 +144,7 @@ function renderFnoSpreads(positions) {
                     <div class="meta-row"><span>Live Premium:</span> <span class="meta-val font-mono">${formatINR(curPrem)}</span></div>
                     <div class="meta-row"><span>Target / SL:</span> <span class="meta-val text-up">${targetDisp} / ${formatINR(pos.stop_loss || 0)}</span></div>
                     <div class="meta-row"><span>${isLongBuy ? 'Cost Deployed:' : 'Margin Reserved:'}</span> <span class="meta-val">${formatINR(capUsed)}</span></div>
-                    <div class="meta-row"><span>Expiry Date:</span> <span class="meta-val font-mono">${pos.expiry_date || 'Thursday'}</span></div>
+                    <div class="meta-row"><span>Expiry Date:</span> <span class="meta-val font-mono">${pos.expiry_date || 'Next Tuesday'}</span></div>
                 </div>
                 <div class="pos-card-hint">Click for option legs &amp; entry time →</div>
             </div>`;

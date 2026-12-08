@@ -125,6 +125,12 @@ def test_light_polling_history_endpoints_and_ui_js_parity(tmp_path):
     assert "data.fno_pcr" in fno_js
     assert "sampleSymbols" not in swing_js
 
+    html = client.get("/").get_data(as_text=True)
+    assert "mobile-bottom-nav" in html
+    assert "beginner-guide-card" in html
+    assert "info-tip" in html
+    assert "overview-main-grid" in html
+
 
 def test_e2e_multi_desk_paper_dry_run_health_and_kill_switch_auth(tmp_path):
     _, db, cfg, client = _make_client(tmp_path)

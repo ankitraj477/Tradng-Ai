@@ -14,6 +14,7 @@ let hasLoadedInitialFullState = false;
 // Initialize on DOM Ready
 document.addEventListener('DOMContentLoaded', () => {
     initEquityChart();
+    restoreBeginnerGuideState();
     fetchState(true);
     setInterval(() => fetchState(false), 2000);
     setInterval(fetchHeavyHistory, 12000);
@@ -26,6 +27,25 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
+function restoreBeginnerGuideState() {
+    const body = document.getElementById('beginner-guide-body');
+    const btn = document.getElementById('btn-toggle-guide');
+    if (!body || !btn) return;
+    const collapsed = localStorage.getItem('tradng_hide_guide') === '1';
+    body.style.display = collapsed ? 'none' : 'grid';
+    btn.textContent = collapsed ? 'Show Guide' : 'Hide Guide';
+}
+
+function toggleBeginnerGuide() {
+    const body = document.getElementById('beginner-guide-body');
+    const btn = document.getElementById('btn-toggle-guide');
+    if (!body || !btn) return;
+    const isHidden = body.style.display === 'none';
+    body.style.display = isHidden ? 'grid' : 'none';
+    btn.textContent = isHidden ? 'Hide Guide' : 'Show Guide';
+    localStorage.setItem('tradng_hide_guide', isHidden ? '0' : '1');
+}
+
 // ----------------------------------------------------------------------
 // 1. Tab Switching Controller
 // ----------------------------------------------------------------------
@@ -33,12 +53,13 @@ document.addEventListener('DOMContentLoaded', () => {
 function switchDeskTab(tabName) {
     currentTab = tabName;
 
-    // 1. Update Navigation Buttons
-    const tabButtons = document.querySelectorAll('.tab-btn');
-    tabButtons.forEach(btn => btn.classList.remove('active'));
+    // 1. Update Desktop & Mobile Navigation Buttons
+    document.querySelectorAll('.tab-btn, .mob-nav-btn').forEach(btn => btn.classList.remove('active'));
 
     const activeBtn = document.getElementById(`tab-btn-${tabName}`);
     if (activeBtn) activeBtn.classList.add('active');
+    const mobBtn = document.getElementById(`mob-tab-btn-${tabName}`);
+    if (mobBtn) mobBtn.classList.add('active');
 
     // 2. Toggle Tab Content Visibility
     const allTabs = ['overview', 'intraday', 'swing', 'fno', 'risk'];
@@ -48,6 +69,11 @@ function switchDeskTab(tabName) {
             el.style.display = (name === tabName) ? 'flex' : 'none';
         }
     });
+
+    // Scroll gently to top on mobile tab change
+    if (window.innerWidth <= 768) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 
     // 3. Re-render current tab with cached data
     if (lastStateData) {

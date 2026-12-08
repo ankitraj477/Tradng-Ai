@@ -64,29 +64,29 @@
         </div>
         <div class="greeks-meter-grid">
             <div class="greek-meter">
-                <div class="greek-label">Net Delta (Δ)</div>
+                <div class="greek-label">Net Delta (Δ) <button type="button" class="info-tip" tabindex="0" data-tip="Shows how much your F&O positions move if NIFTY moves by 1 point. Closer to 0 means neutral/balanced.">i</button></div>
                 <div id="greek-delta" class="greek-value text-cyan">0.00</div>
-                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Threshold: &lt; 0.30</div>
+                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Target: &lt; 0.30 (Balanced)</div>
             </div>
             <div class="greek-meter">
-                <div class="greek-label">Net Theta (Θ)</div>
+                <div class="greek-label">Net Theta (Θ) <button type="button" class="info-tip" tabindex="0" data-tip="Daily time-decay value: positive (+) means you earn money each day options get closer to expiry.">i</button></div>
                 <div id="greek-theta" class="greek-value text-up">+0.00</div>
-                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Time Decay (Daily)</div>
+                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Daily Time Decay</div>
             </div>
             <div class="greek-meter">
-                <div class="greek-label">Net Gamma (Γ)</div>
+                <div class="greek-label">Net Gamma (Γ) <button type="button" class="info-tip" tabindex="0" data-tip="Speed at which Delta changes during sharp market spikes. Kept small so risk stays steady.">i</button></div>
                 <div id="greek-gamma" class="greek-value">0.0000</div>
-                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Curvature Risk</div>
+                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Sharp-Move Sensitivity</div>
             </div>
             <div class="greek-meter">
-                <div class="greek-label">Days to Expiry (DTE)</div>
-                <div id="greek-dte" class="greek-value font-mono">-- Days</div>
-                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Thursday Square-off</div>
+                <div class="greek-label">Next Expiry <button type="button" class="info-tip" tabindex="0" data-tip="NSE weekly/monthly contract settlement date. Short spreads exit at least 3 days before expiry.">i</button></div>
+                <div id="greek-dte" class="greek-value font-mono">--</div>
+                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">3-DTE Safety Exit</div>
             </div>
             <div class="greek-meter">
-                <div class="greek-label">Max Spread Risk Cap</div>
+                <div class="greek-label">Max Spread Risk</div>
                 <div class="greek-value text-emerald font-mono">100% Capped</div>
-                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Defined Max Loss</div>
+                <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">No Unlimited Losses</div>
             </div>
         </div>
     </div>

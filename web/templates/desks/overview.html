@@ -11,7 +11,7 @@
                     <span>All Desks Unified · Real-Time Mark-to-Market</span>
                 </div>
             </div>
-            <div style="text-align:right;">
+            <div class="hero-pnl-box">
                 <div style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Today's Net P/L</div>
                 <div id="val-daily-pnl" style="font-size:26px; font-weight:900; font-family:var(--font-mono); color:var(--emerald);">+₹0.00</div>
                 <div id="val-daily-pnl-breakdown" style="font-size:11px; color:var(--text-muted); margin-top:2px;">Banked: +₹0.00 · Live: +₹0.00</div>
@@ -31,20 +31,20 @@
 
             <div class="stat-item" style="border-left: 3px solid var(--cyan);">
                 <div class="stat-header">
-                    <span class="stat-label">💵 Ready Cash</span>
+                    <span class="stat-label">💵 Ready Cash <button type="button" class="info-tip" tabindex="0" data-tip="Free cash sitting in your account ready for new automated trades.">i</button></span>
                     <span class="pill pill-cyan" style="font-size:9px;">AVAILABLE</span>
                 </div>
                 <div id="val-cash" class="stat-val">₹0.00</div>
-                <div class="stat-desc">Unallocated liquid buffer for new trades.</div>
+                <div class="stat-desc">Free money available for new trades</div>
             </div>
 
             <div class="stat-item" style="border-left: 3px solid var(--amber);">
                 <div class="stat-header">
-                    <span class="stat-label">🔒 Allocated Margin</span>
+                    <span class="stat-label">🔒 Allocated Margin <button type="button" class="info-tip" tabindex="0" data-tip="Money currently locked inside active trades or option margins until those positions close.">i</button></span>
                     <span class="pill pill-amber" style="font-size:9px;">COMMITTED</span>
                 </div>
                 <div id="val-margin" class="stat-val">₹0.00</div>
-                <div class="stat-desc">Exchange margin holding active positions.</div>
+                <div class="stat-desc">Funds locked in active positions</div>
             </div>
 
             <div class="stat-item" style="border-left: 3px solid var(--indigo);">
@@ -54,6 +54,32 @@
                 </div>
                 <div id="val-open-count" class="stat-val">0</div>
                 <div class="stat-desc">Total across Intraday, Swing, and F&O.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Beginner Quick-Start Guide (Collapsible) -->
+    <div id="beginner-guide-card" class="beginner-guide-card">
+        <div class="beginner-guide-header">
+            <div style="display:flex; align-items:center; gap:8px;">
+                <span>💡</span>
+                <strong style="font-size:13px;">Quick Guide: How Tradng-Ai Works (Paper Mode)</strong>
+                <span class="pill pill-cyan" style="font-size:10px;">Zero Real Money Risk</span>
+            </div>
+            <button type="button" id="btn-toggle-guide" class="btn-ghost-sm" onclick="toggleBeginnerGuide()">Hide Guide</button>
+        </div>
+        <div id="beginner-guide-body" class="beginner-guide-grid">
+            <div class="beginner-step-box">
+                <strong>⚡ Intraday (Same-Day)</strong>
+                Picks fast morning momentum &amp; VWAP setups and exits automatically before 15:10 IST.
+            </div>
+            <div class="beginner-step-box">
+                <strong>📈 Swing (Multi-Day Stocks)</strong>
+                Holds strong NSE delivery stocks over days/weeks and trails Stop Loss up to lock profits.
+            </div>
+            <div class="beginner-step-box">
+                <strong>🎯 F&amp;O (NIFTY / BANKNIFTY Options)</strong>
+                Trades capped-risk option spreads &amp; Call/Put setups. Click any open card below for full entry time &amp; leg details.
             </div>
         </div>
     </div>
@@ -124,7 +150,7 @@
     </div>
 
     <!-- Equity Curve & Desk Performance Grid -->
-    <div style="display:grid; grid-template-columns: 2fr 1fr; gap:16px;">
+    <div class="overview-main-grid">
         <!-- Equity Chart Container -->
         <div class="card">
             <div class="card-header">
