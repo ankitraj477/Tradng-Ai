@@ -30,6 +30,7 @@ class IntradayMomentumBreakoutStrategy:
     def evaluate(self, symbol: str, intraday_df: pd.DataFrame, daily_bias: str = "NEUTRAL") -> Optional[Dict[str, Any]]:
         if intraday_df is None or len(intraday_df) < 25:
             return None
+        intraday_df = intraday_df.sort_index()
 
         current_time = intraday_df.index[-1]
         if not self.timing.can_enter(current_time, allow_midday=True):
@@ -120,6 +121,7 @@ class IntradayMeanReversionStrategy:
     def evaluate(self, symbol: str, intraday_df: pd.DataFrame, daily_bias: str = "NEUTRAL") -> Optional[Dict[str, Any]]:
         if intraday_df is None or len(intraday_df) < 55:
             return None
+        intraday_df = intraday_df.sort_index()
 
         current_time = intraday_df.index[-1]
         if not self.timing.can_enter(current_time, allow_midday=True):
@@ -219,10 +221,11 @@ class IntradayMultiStrategyRouter:
             if mom_sig:
                 proposals.append(mom_sig)
 
-            # 4. Afternoon RSI-2 Mean Reversion
-            mr_sig = self.meanrev_strat.evaluate(symbol, intraday_df, daily_bias=daily_bias)
-            if mr_sig:
-                proposals.append(mr_sig)
+            # 4. Afternoon RSI-2 Mean Reversion (disabled by default after negative net-of-cost backtest)
+            if self.cfg.get("intraday", {}).get("enable_rsi2_mean_reversion", False):
+                mr_sig = self.meanrev_strat.evaluate(symbol, intraday_df, daily_bias=daily_bias)
+                if mr_sig:
+                    proposals.append(mr_sig)
 
             if not proposals:
                 return None

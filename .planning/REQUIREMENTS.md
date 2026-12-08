@@ -46,11 +46,11 @@ Requirements for v1.0 multi-desk live strategy hardening, production reliability
 
 ### Swing CNC & Intraday MIS Strategy Hardening & Validation
 
-- [ ] **STRAT-01**: Unify statutory NSE cost and ADTV slippage modeling (`app/costs.py` + `engine_v2` ADTV slippage and 2% ADTV rejection) and `MinimumMoveGate` across `IntradayExecution`, `SwingExecution`, and `PaperExecution`.
-- [ ] **STRAT-02**: Harden Intraday MIS strategies (`ORB`, `VWAP Pullback`, `20-Candle Momentum`, `RSI-2 Mean Reversion`) and strategy routing with strict zero-lookahead bar alignment, `09:30–14:45 IST` entry gating, `15:10 IST` square-off, and portfolio heat (≤ 6%) / sector cap (≤ 25%) enforcement.
-- [ ] **STRAT-03**: Harden Swing CNC strategies (`Stage2SwingScanner`, `SwingPullbackStrategy`, `MomentumBreakout`) with event/corporate-action guards, AMO fill validation, and alignment with `engine_v2` systematic equity sleeves (`Momentum`, `Index Trend`, `Mean Reversion`) for ₹10,000–₹50,000 capital scaling.
-- [ ] **STRAT-04**: Run walk-forward and multi-regime validation (`2010-01-01`+ or cached NSE history with NIFTY 50 B&H baseline, net-of-cost metrics, block-bootstrap CIs, and ±20% parameter robustness) for active live strategies/sleeves, publishing `reports/<strategy>_<date>.md` and disabling any negative-expectancy sub-strategy.
-- [ ] **STRAT-05**: Add automated zero-lookahead tests (+1 bar shift + deliberately leaky positive control caught), `paper_only` runtime checks, and live/backtest parity tests across Swing, Intraday, and `engine_v2` pipelines.
+- [x] **STRAT-01**: Unify statutory NSE cost and ADTV slippage modeling (`app/costs.py` + `engine_v2` ADTV slippage and 2% ADTV rejection) and `MinimumMoveGate` across `IntradayExecution`, `SwingExecution`, and `PaperExecution`.
+- [x] **STRAT-02**: Harden Intraday MIS strategies (`ORB`, `VWAP Pullback`, `20-Candle Momentum`, `RSI-2 Mean Reversion`) and strategy routing with strict zero-lookahead bar alignment, `09:30–14:45 IST` entry gating, `15:10 IST` square-off, and portfolio heat (≤ 6%) / sector cap (≤ 25%) enforcement.
+- [x] **STRAT-03**: Harden Swing CNC strategies (`Stage2SwingScanner`, `SwingPullbackStrategy`, `MomentumBreakout`) with event/corporate-action guards, AMO fill validation, and alignment with `engine_v2` systematic equity sleeves (`Momentum`, `Index Trend`, `Mean Reversion`) for ₹10,000–₹50,000 capital scaling.
+- [x] **STRAT-04**: Run walk-forward and multi-regime validation (`2010-01-01`+ or cached NSE history with NIFTY 50 B&H baseline, net-of-cost metrics, block-bootstrap CIs, and ±20% parameter robustness) for active live strategies/sleeves, publishing `reports/<strategy>_<date>.md` and disabling any negative-expectancy sub-strategy.
+- [x] **STRAT-05**: Add automated zero-lookahead tests (+1 bar shift + deliberately leaky positive control caught), `paper_only` runtime checks, and live/backtest parity tests across Swing, Intraday, and `engine_v2` pipelines.
 
 ### Dashboard Wiring, API Parity & Paper-Forward Verification
 

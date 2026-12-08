@@ -114,6 +114,31 @@ class CostModel:
         finally:
             self.base_slippage_bps = orig_base
 
+    def validate_adtv_limit(self, value: float, adtv: Optional[float] = None):
+        """Enforces the 2% ADTV participation limit."""
+        val = float(value or 0.0)
+        if adtv is None or float(adtv) <= 0 or val <= 0:
+            return True, "OK"
+        try:
+            self.calculate_slippage_bps(val, adtv=adtv, enforce_max_pct=True)
+            return True, "OK"
+        except ValueError as exc:
+            return False, str(exc)
+
+    def apply_slippage(self, price: float, action: str, value: float = 0.0, adtv: Optional[float] = None) -> float:
+        """Apply unified statutory/ADTV impact slippage to execution price and round to NSE 0.05 tick."""
+        from .exchange_rules import round_to_tick
+        px = float(price)
+        if px <= 0:
+            return 0.0
+        notional = float(value) if float(value or 0.0) > 0 else px
+        bps = self.calculate_slippage_bps(notional, adtv=adtv, enforce_max_pct=False)
+        slip_frac = bps / 10000.0
+        act = str(action).upper()
+        if act in ("BUY", "COVER"):
+            return round_to_tick(px * (1.0 + slip_frac))
+        return round_to_tick(px * (1.0 - slip_frac))
+
     def calculate(
         self,
         value: float,
@@ -122,7 +147,8 @@ class CostModel:
         adtv: Optional[float] = None,
         asof: Optional[Union[date, datetime, str]] = None,
         qty: int = 1,
-        include_slippage: bool = False
+        include_slippage: bool = False,
+        enforce_max_adtv: bool = False,
     ) -> float:
         """
         Calculates exact total transaction costs in INR for an order.
@@ -193,7 +219,11 @@ class CostModel:
 
         statutory = brokerage + exchange + sebi + gst + stamp + stt + dp
         slippage_cost = 0.0
-        if include_slippage:
+        if enforce_max_adtv and adtv is not None and float(adtv) > 0:
+            bps = self.calculate_slippage_bps(val, adtv=adtv, enforce_max_pct=True)
+            if include_slippage:
+                slippage_cost = val * (bps / 10000.0)
+        elif include_slippage:
             bps = self.calculate_slippage_bps(val, adtv=adtv)
             slippage_cost = val * (bps / 10000.0)
 

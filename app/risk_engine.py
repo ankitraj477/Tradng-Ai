@@ -37,17 +37,18 @@ class MinimumMoveGate:
         self.k = float(cost_multiplier)
         self.cost_model = cost_model or CostModel()
 
-    def check(self, price, target, stop_loss, action="BUY", segment="INTRADAY"):
-        expected_move = abs(float(target) - float(price))
+    def check(self, price, target, stop_loss, action="BUY", segment="INTRADAY", qty=1):
+        q = max(1, int(qty or 1))
+        expected_move = abs(float(target) - float(price)) * q
         act = "BUY" if action.upper() in ("BUY", "COVER") else "SELL"
         exit_act = "SELL" if act == "BUY" else "BUY"
-        entry_fee = self.cost_model.calculate(price, act, segment)
-        exit_fee = self.cost_model.calculate(target, exit_act, segment)
+        entry_fee = self.cost_model.calculate(float(price) * q, act, segment)
+        exit_fee = self.cost_model.calculate(float(target) * q, exit_act, segment)
         round_trip_cost = entry_fee + exit_fee
 
         required_move = self.k * round_trip_cost
         if expected_move < required_move:
-            return False, f"Expected move ₹{expected_move:.2f} < {self.k}x round-trip cost ₹{required_move:.2f}"
+            return False, f"Expected profit ₹{expected_move:.2f} < {self.k}x round-trip cost ₹{required_move:.2f}"
         return True, "Pass"
 
 
@@ -56,7 +57,7 @@ class PortfolioHeatLimiter:
     Enforces total open portfolio heat (total capital at risk across all open stop losses).
     Max Heat Limit = sum(qty * abs(current_price - stop_loss)) <= max_heat_pct * Equity.
     """
-    def __init__(self, max_heat_pct=0.06, max_sector_pct=0.40):
+    def __init__(self, max_heat_pct=0.06, max_sector_pct=0.25):
         self.max_heat = float(max_heat_pct)
         self.max_sector = float(max_sector_pct)
 

@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_phase: 4
-current_phase_name: Swing CNC & Intraday MIS Strategy Hardening & Validation
+current_phase: 5
+current_phase_name: Live Dashboard Wiring, API Parity & Paper-Forward Verification
 status: ready
-stopped_at: Phase 3 implemented and verified; ready for Phase 4
-last_updated: "2026-12-06T18:31:00.000Z"
-last_activity: 2026-12-06
-last_activity_desc: Implemented Phase 3 (FNO-01..05) with 282 passing unit tests
-state_head: b9a36c3
+stopped_at: Phase 4 implemented and verified; ready for Phase 5
+last_updated: "2026-12-09T01:20:00.000Z"
+last_activity: 2026-12-09
+last_activity_desc: Completed Phase 4 (STRAT-01..05) with all 291 unit tests passing
+state_head: c267f01
 progress:
   total_phases: 5
-  completed_phases: 3
-  total_plans: 2
-  completed_plans: 2
+  completed_phases: 4
+  total_plans: 3
+  completed_plans: 3
 ---
 
 # Project State
@@ -23,16 +23,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-06)
 
 **Core value:** Deliver hardened, positive-expectancy multi-desk paper trading strategies that strictly enforce paper-only operation, zero-lookahead signals, accurate NSE statutory cost/margin accounting, and fail-closed risk and kill-switch protection.
-**Current focus:** Phase 4 — Swing CNC & Intraday MIS Strategy Hardening & Validation
+**Current focus:** Phase 5 — Live Dashboard Wiring, API Parity & Paper-Forward Verification
 
 ## Current Position
 
-Phase: 4 of 5 (Swing CNC & Intraday MIS Strategy Hardening & Validation)
+Phase: 5 of 5 (Live Dashboard Wiring, API Parity & Paper-Forward Verification)
 Plan: 0 of 0 in current phase
-Status: Ready for Phase 4
-Last activity: 2026-12-06 — Completed Phase 3 (`FNO-01`..`FNO-05`)
+Status: Ready for Phase 5
+Last activity: 2026-12-09 — Completed Phase 4 (`STRAT-01`..`STRAT-05`)
 
-Progress: [██████░░░░] 60%
+Progress: [████████░░] 80%
 
 ## Performance Metrics
 

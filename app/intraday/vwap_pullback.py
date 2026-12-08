@@ -55,6 +55,7 @@ class VWAPPullbackStrategy(BaseDeskStrategy):
         intraday_df = context.get("intraday_df")
         if intraday_df is None or len(intraday_df) < 15:
             return None
+        intraday_df = intraday_df.sort_index()
 
         current_time = intraday_df.index[-1]
         # Must be within trading hours and before 14:45 cutoff

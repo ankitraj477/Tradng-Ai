@@ -81,6 +81,9 @@ class OpeningRangeBreakoutStrategy(BaseStrategy):
     def decide(self, symbol, intraday_df, daily_df=None):
         if intraday_df is None or intraday_df.empty:
             return None
+        intraday_df = intraday_df.sort_index()
+        if daily_df is not None and not daily_df.empty:
+            daily_df = daily_df.sort_index()
 
         current_bar = intraday_df.iloc[-1]
         current_time = intraday_df.index[-1]

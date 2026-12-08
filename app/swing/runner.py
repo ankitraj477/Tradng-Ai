@@ -145,6 +145,7 @@ class SwingDeskRunner:
                 "confidence": float(cand.get("score", 82.0) or 82.0),
                 "risk_reward": float(setup.get("rr_ratio", 2.5) or 2.5),
                 "sector": cand.get("sector", "Unknown"),
+                "adtv": cand.get("adtv"),
                 "product_type": "SWING",
             }
             if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
@@ -164,6 +165,7 @@ class SwingDeskRunner:
                 "confidence": float(cand.get("score", 82.0) or 82.0),
                 "risk_reward": float(setup.get("rr_ratio", 2.5) or 2.5),
                 "sector": cand.get("sector", "Unknown"),
+                "adtv": cand.get("adtv"),
                 "product_type": "SWING",
             }
             if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
@@ -193,7 +195,10 @@ class SwingDeskRunner:
                     qty=qty,
                     price=price,
                     stop_loss=setup["stop_loss"],
-                    target=setup["target"]
+                    target=setup["target"],
+                    sector=cand.get("sector", "Unknown"),
+                    adtv=cand.get("adtv"),
+                    strategy=setup.get("strategy", "Stage-2 20 EMA Pullback"),
                 )
                 self.db.log(
                     "INFO",
@@ -208,7 +213,10 @@ class SwingDeskRunner:
                 qty=qty,
                 price=price,
                 stop_loss=setup["stop_loss"],
-                target=setup["target"]
+                target=setup["target"],
+                sector=cand.get("sector", "Unknown"),
+                adtv=cand.get("adtv"),
+                strategy=setup.get("strategy", "Stage-2 20 EMA Pullback"),
             )
             self.db.log(
                 "INFO",
@@ -217,7 +225,7 @@ class SwingDeskRunner:
             )
 
     def _fill_pending_amos(self):
-        """When market is open, fill any pending After-Market Orders into active holdings."""
+        """When market is open, validate and fill eligible After-Market Orders into active holdings."""
         from ..market_hours import market_open
         if not market_open():
             return
@@ -226,6 +234,17 @@ class SwingDeskRunner:
             if o.get("product_type") == "SWING" and o.get("action") == "BUY":
                 sym = o["symbol"]
                 qty = int(o["qty"])
+                amo_price = float(o.get("price") or 0.0)
+                sl = o.get("stop_loss")
+                tp = o.get("target")
+
+                if self.news_archive:
+                    has_adverse, headline = self.news_archive.has_negative_material_news(sym)
+                    if has_adverse:
+                        self.db.cancel_order(o["id"], reason=f"Adverse overnight news: {headline[:80]}")
+                        self.db.log("WARN", f"[AMO CANCELLED] Adverse news for {sym}: {headline}")
+                        continue
+
                 fill_price = None
                 if self.provider and hasattr(self.provider, "quote"):
                     try:
@@ -235,15 +254,35 @@ class SwingDeskRunner:
                     except Exception:
                         fill_price = None
                 if fill_price is None:
-                    fill_price = float(o["price"])
+                    fill_price = amo_price
 
-                ok = self.execution.buy_delivery(sym, qty, fill_price, o.get("stop_loss"), o.get("target"), force_fill=True)
+                reject_reason = None
+                if fill_price <= 0:
+                    reject_reason = "Invalid open price"
+                elif sl is not None and float(sl) > 0 and fill_price <= float(sl):
+                    reject_reason = f"Open ₹{fill_price:.2f} breached stop-loss ₹{float(sl):.2f}"
+                elif tp is not None and float(tp) > 0 and fill_price >= float(tp):
+                    reject_reason = f"Open ₹{fill_price:.2f} already reached target ₹{float(tp):.2f}"
+                elif amo_price > 0 and abs(fill_price - amo_price) / amo_price > 0.20:
+                    reject_reason = f"Corporate-action/gap discontinuity >20% (AMO ₹{amo_price:.2f} -> ₹{fill_price:.2f})"
+                elif amo_price > 0 and (fill_price - amo_price) / amo_price > 0.035:
+                    reject_reason = f"Gap-up +{((fill_price - amo_price)/amo_price)*100:.1f}% exceeded +3.5% chase guard"
+
+                if reject_reason:
+                    self.db.cancel_order(o["id"], reason=reject_reason)
+                    self.db.log("WARN", f"[AMO CANCELLED] {sym}: {reject_reason}")
+                    continue
+
+                ok = self.execution.buy_delivery(
+                    sym, qty, fill_price, sl, tp, force_fill=True,
+                    strategy=o.get("strategy") or "Swing Pullback",
+                )
                 if ok:
                     self.db.fill_order(o["id"], fill_price=fill_price)
                     self.db.log("INFO", f"[AMO FILLED] Market Open (09:15 IST): Executed AMO for {sym} x{qty} @ ₹{fill_price:.2f} into Holdings.")
                 else:
                     self.db.cancel_order(o["id"], reason="Insufficient cash or execution failure at market open")
-                    self.db.log("WARN", f"[AMO CANCELLED] Could not execute AMO for {sym} (insufficient capital).")
+                    self.db.log("WARN", f"[AMO CANCELLED] Could not execute AMO for {sym} (insufficient capital or risk limit).")
 
 
 def run_swing_standalone():

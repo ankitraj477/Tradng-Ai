@@ -78,6 +78,10 @@
 
   "cpp_scanner_path": "cpp/scanner.exe",
 
+  "intraday": {
+    "enable_rsi2_mean_reversion": false
+  },
+
   "swing": {
     "target_pct": 0.10,
     "stop_loss_pct": 0.04,

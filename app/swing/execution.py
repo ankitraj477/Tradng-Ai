@@ -3,6 +3,7 @@ Swing Execution Engine (CNC / Delivery).
 Manages multi-day cash delivery purchases and exits using delivery cost models.
 """
 from datetime import datetime, timezone
+from ..costs import CostModel
 from ..exchange_rules import round_to_tick, validate_order_microstructure
 from ..bracket_orders import BracketOrderManager
 
@@ -12,31 +13,41 @@ class SwingExecution:
         self.db = db
         self.cfg = cfg or {}
         self.bracket_manager = BracketOrderManager(self.db)
+        self._cost_model = CostModel(self.cfg)
 
-    def _cost(self, notional: float, action: str) -> float:
+    def _cost(self, notional: float, action: str, adtv=None) -> float:
         """Calculate delivery taxes and fees (STT 0.1% on buy & sell) using unified CostModel."""
-        if not hasattr(self, "_cost_model"):
-            from ..costs import CostModel
-            self._cost_model = CostModel(self.cfg)
-        return self._cost_model.calculate(notional, action, segment="DELIVERY")
+        return self._cost_model.calculate(notional, action, segment="DELIVERY", adtv=adtv)
 
-    def buy_delivery(self, symbol: str, qty: int, price: float, stop_loss: float, target: float, force_fill: bool = False) -> bool:
+    def buy_delivery(self, symbol: str, qty: int, price: float, stop_loss: float, target: float, force_fill: bool = False, sector: str = "Unknown", adtv=None, strategy: str = "Swing Pullback") -> bool:
         proposal = {
             "symbol": symbol,
             "price": price,
             "stop_loss": stop_loss,
             "target": target,
-            "strategy": "Swing Pullback",
-            "confidence": 80
+            "strategy": strategy,
+            "confidence": 80,
+            "sector": sector,
+            "adtv": adtv,
         }
         return self.buy(proposal, qty, force_fill=force_fill)
 
     def buy(self, proposal: dict, qty: int, force_fill: bool = False) -> bool:
-        """Execute a delivery swing purchase."""
+        """Execute a delivery swing purchase with ADTV, exchange, and cost checks."""
         if qty <= 0:
             return False
         symbol = proposal["symbol"]
-        price = round_to_tick(float(proposal["price"]))
+        raw_px = round_to_tick(float(proposal["price"]))
+        adtv = proposal.get("adtv")
+        est_notional = round(raw_px * qty, 2)
+        ok_adtv, adtv_reason = self._cost_model.validate_adtv_limit(est_notional, adtv=adtv)
+        if not ok_adtv:
+            self.db.log("WARN", f"[SWING] BUY REJECTED by ADTV limit for {symbol}: {adtv_reason}")
+            return False
+        if adtv is not None and float(adtv) > 0:
+            price = self._cost_model.apply_slippage(raw_px, "BUY", est_notional, adtv=adtv)
+        else:
+            price = raw_px
 
         val = validate_order_microstructure(
             symbol, "BUY", price,
@@ -52,7 +63,7 @@ class SwingExecution:
         tp = round_to_tick(proposal["target"]) if proposal.get("target") is not None else None
 
         notional = round(price * qty, 2)
-        cost = self._cost(notional, "BUY")
+        cost = self._cost(notional, "BUY", adtv=adtv)
         total_req = notional + cost
 
         from ..market_hours import market_open

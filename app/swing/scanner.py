@@ -23,6 +23,7 @@ class SwingScanner:
                 df = self.provider.history(symbol, period="1y", interval="1d")
             if df is None or len(df) < 60:
                 return None
+            df = df.sort_index()
 
             close = df["Close"].astype(float)
             high = df["High"].astype(float)
@@ -50,10 +51,9 @@ class SwingScanner:
 
             # 0. Liquidity Turnover Filter: Require at least ₹50 Lakhs (5M INR) average daily turnover floor
             min_turnover = float(self.cfg.get("min_turnover", 5000000.0)) if hasattr(self, "cfg") and self.cfg else 5000000.0
-            if min_turnover > 0:
-                avg_daily_turnover = float((close * volume).rolling(min(20, len(close))).mean().iloc[-1])
-                if avg_daily_turnover < min_turnover:
-                    return None
+            avg_daily_turnover = float((close * volume).rolling(min(20, len(close))).mean().iloc[-1])
+            if min_turnover > 0 and avg_daily_turnover < min_turnover:
+                return None
 
 
 
@@ -114,6 +114,7 @@ class SwingScanner:
                 "high_52w": round(high_52w, 2),
                 "dist_to_ema20_pct": round(dist_to_ema20 * 100, 2),
                 "atr": round(atr_14, 2),
+                "adtv": round(avg_daily_turnover, 2),
                 "score": round(min(100.0, score), 1),
                 "is_bullish_reaction": is_bullish_reaction,
                 "candlestick": candle_intel["pattern"],

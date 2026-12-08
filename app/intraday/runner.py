@@ -186,7 +186,8 @@ class IntradayDeskRunner:
                         "target": effective_tp,
                         "confidence": float(getattr(sig, "confidence", 75.0) or 75.0),
                         "risk_reward": rr,
-                        "sector": getattr(sig, "sector", "Unknown"),
+                        "sector": getattr(sig, "sector", cand.get("sector", "Unknown")),
+                        "adtv": cand.get("adtv"),
                         "product_type": "INTRADAY",
                     }
                     if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG", "SHORT"], "size_multiplier": 1.0}) != "APPROVE":
@@ -197,7 +198,10 @@ class IntradayDeskRunner:
                         sym, qty, price,
                         effective_sl,
                         effective_tp,
-                        sig.atr or (price * 0.01)
+                        sig.atr or (price * 0.01),
+                        adtv=cand.get("adtv"),
+                        sector=risk_proposal["sector"],
+                        strategy=getattr(sig, "strategy", "Intraday"),
                     )
                     if ok:
                         strat_name = getattr(sig, "strategy", "Intraday")
@@ -219,7 +223,8 @@ class IntradayDeskRunner:
                         "target": effective_tp,
                         "confidence": float(getattr(sig, "confidence", 75.0) or 75.0),
                         "risk_reward": rr,
-                        "sector": getattr(sig, "sector", "Unknown"),
+                        "sector": getattr(sig, "sector", cand.get("sector", "Unknown")),
+                        "adtv": cand.get("adtv"),
                         "product_type": "INTRADAY",
                     }
                     if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG", "SHORT"], "size_multiplier": 1.0}) != "APPROVE":
@@ -230,7 +235,10 @@ class IntradayDeskRunner:
                         sym, qty, price,
                         effective_sl,
                         effective_tp,
-                        sig.atr or (price * 0.01)
+                        sig.atr or (price * 0.01),
+                        adtv=cand.get("adtv"),
+                        sector=risk_proposal["sector"],
+                        strategy=getattr(sig, "strategy", "Intraday Short"),
                     )
                     if ok:
                         strat_name = getattr(sig, "strategy", "Intraday")

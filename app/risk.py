@@ -57,11 +57,16 @@ class RiskManager:
                 cost_multiplier=self.cfg.get("risk", {}).get("min_move_cost_multiplier", 1.5),
                 cost_model=cost_model
             )
-            # BUG-023: Map SHORT to SELL for proper STT calculation
+            # BUG-023: Map SHORT to SELL for proper STT calculation & match Swing vs Intraday segment
             gate_action = "SELL" if p.get("action") == "SHORT" else p.get("action", "BUY")
-            ok_move, _ = move_gate.check(p["price"], p["target"], p.get("stop_loss", p["price"]), gate_action)
+            seg = "DELIVERY" if str(p.get("product_type", "")).upper() in ("SWING", "DELIVERY", "CNC") else "INTRADAY"
+            ok_move, _ = move_gate.check(p["price"], p["target"], p.get("stop_loss", p["price"]), gate_action, segment=seg, qty=qty)
             if not ok_move:
                 return "REJECT"
+            if p.get("adtv") is not None:
+                ok_adtv, _ = cost_model.validate_adtv_limit(float(p["price"]) * qty, adtv=p.get("adtv"))
+                if not ok_adtv:
+                    return "REJECT"
 
         if not is_fno and p.get("action") not in {"BUY", "SHORT"}:
             return "REJECT"
@@ -92,7 +97,7 @@ class RiskManager:
 
         if not is_fno:
             from .risk_engine import PortfolioHeatLimiter
-            max_sec = 1.0 if is_micro else float(risk_cfg.get("max_sector_exposure_pct", 0.40))
+            max_sec = 1.0 if is_micro else float(risk_cfg.get("max_sector_exposure_pct", 0.25))
             max_heat = 0.12 if (is_micro or is_hyper) else float(risk_cfg.get("max_portfolio_heat_pct", 0.06))
             heat_limiter = PortfolioHeatLimiter(
                 max_heat_pct=max_heat,
@@ -178,7 +183,7 @@ class RiskManager:
 
             sector_limit = (
                 equity
-                * float(risk_cfg.get("max_sector_exposure_pct", 0.40))
+                * float(risk_cfg.get("max_sector_exposure_pct", 0.25))
             )
 
             if sector_exposure > sector_limit:

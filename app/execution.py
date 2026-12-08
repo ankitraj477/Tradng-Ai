@@ -7,17 +7,23 @@ class PaperExecution:
         self.db = db
         self.cfg = cfg
         self.bracket_manager = BracketOrderManager(self.db)
+        from .costs import CostModel
+        self._cost_model = CostModel(self.cfg)
 
-    def _slip(self, price, side):
-        b = float(self.cfg.get('execution', {}).get('slippage_bps', 0)) / 10000
-        if side == 'BUY':
-            return round_to_tick(price * (1 + b))
-        return round_to_tick(price * (1 - b))
+    def _slip(self, price, side, value=0.0, adtv=None):
+        if adtv is None and float(self.cfg.get('execution', {}).get('slippage_bps', 0) or 0) <= 0:
+            return round_to_tick(price)
+        return self._cost_model.apply_slippage(price, side, value=value or price, adtv=adtv)
 
     def buy(self, p, qty, regime):
         if qty <= 0 or any(x['symbol'] == p['symbol'] for x in self.db.positions()):
             return False
-        fill = self._slip(p['price'], 'BUY')
+        adtv = p.get('adtv')
+        ok_adtv, adtv_reason = self._cost_model.validate_adtv_limit(float(p['price']) * qty, adtv=adtv)
+        if not ok_adtv:
+            self.db.log('WARN', f"ORDER REJECTED by ADTV limit for {p['symbol']}: {adtv_reason}")
+            return False
+        fill = self._slip(p['price'], 'BUY', value=float(p['price']) * qty, adtv=adtv)
         val = validate_order_microstructure(
             p['symbol'], 'BUY', fill,
             stop_loss=p.get('stop_loss'),
@@ -29,7 +35,9 @@ class PaperExecution:
             return False
 
         value = fill * qty
-        cost = self.cost(value, 'BUY', 'INTRADAY')
+        prod_type = str(p.get('product_type', 'INTRADAY')).upper()
+        seg = 'DELIVERY' if prod_type in ('SWING', 'DELIVERY', 'CNC') else 'INTRADAY'
+        cost = self.cost(value, 'BUY', seg, adtv=adtv)
         sl = round_to_tick(p['stop_loss']) if p.get('stop_loss') is not None else None
         tp = round_to_tick(p['target']) if p.get('target') is not None else None
 
@@ -66,7 +74,12 @@ class PaperExecution:
     def short(self, p, qty, regime):
         if qty <= 0 or any(x['symbol'] == p['symbol'] for x in self.db.positions()):
             return False
-        fill = self._slip(p['price'], 'SELL')
+        adtv = p.get('adtv')
+        ok_adtv, adtv_reason = self._cost_model.validate_adtv_limit(float(p['price']) * qty, adtv=adtv)
+        if not ok_adtv:
+            self.db.log('WARN', f"ORDER REJECTED by ADTV limit for {p['symbol']}: {adtv_reason}")
+            return False
+        fill = self._slip(p['price'], 'SELL', value=float(p['price']) * qty, adtv=adtv)
         val = validate_order_microstructure(
             p['symbol'], 'SELL', fill,
             stop_loss=p.get('stop_loss'),
@@ -80,7 +93,7 @@ class PaperExecution:
         notional = fill * qty
         margin_pct = self.cfg['execution'].get('short_margin_pct', 0.25)
         margin = notional * margin_pct
-        entry_cost = self.cost(notional, 'SELL', 'INTRADAY')
+        entry_cost = self.cost(notional, 'SELL', 'INTRADAY', adtv=adtv)
         sl = round_to_tick(p['stop_loss']) if p.get('stop_loss') is not None else None
         tp = round_to_tick(p['target']) if p.get('target') is not None else None
 
@@ -147,12 +160,13 @@ class PaperExecution:
                 released = gross
                 entry_cap = p['entry_price'] * p['qty']
             entry_cost = float(p.get('entry_cost') or 0)
-            exit_cost = self.cost(notional, 'SELL' if side == 'LONG' else 'BUY', 'INTRADAY')
+            prod_type = str(p.get('product_type', 'INTRADAY')).upper()
+            seg = 'DELIVERY' if prod_type in ('SWING', 'DELIVERY', 'CNC') else 'INTRADAY'
+            exit_cost = self.cost(notional, 'SELL' if side == 'LONG' else 'BUY', seg)
             pnl = gross - exit_cost - entry_cost
             opened = datetime.fromisoformat(p['opened_at'])
             holding = (datetime.now(timezone.utc) - opened).total_seconds()
             pnl_pct = pnl / entry_cap * 100 if entry_cap else 0
-            prod_type = str(p.get('product_type', 'INTRADAY'))
             c.execute("""INSERT INTO trades(symbol,action,side,entry_price,exit_price,qty,capital,stop_loss,target,holding_seconds,pnl,pnl_pct,strategy,confidence,regime,entry_reason,exit_reason,risk_decision,created_at,product_type)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 symbol, 'SELL' if side == 'LONG' else 'COVER', side, p['entry_price'], fill, p['qty'],
@@ -169,9 +183,9 @@ class PaperExecution:
         self.db.log('INFO', f"PAPER {side} CLOSE {symbol} @ {fill:.2f} P&L={pnl:.2f}")
         return True
 
-    def cost(self, value, action, segment='INTRADAY'):
+    def cost(self, value, action, segment='INTRADAY', adtv=None):
         if not hasattr(self, '_cost_model'):
             from .costs import CostModel
             self._cost_model = CostModel(self.cfg)
-        return self._cost_model.calculate(value, action, segment)
+        return self._cost_model.calculate(value, action, segment, adtv=adtv)
 
