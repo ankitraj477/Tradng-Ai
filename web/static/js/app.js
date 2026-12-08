@@ -5,6 +5,7 @@
 
 let currentTab = 'overview';
 let lastStateData = null;
+let activeDetailPositionKey = null;
 
 // Initialize on DOM Ready
 document.addEventListener('DOMContentLoaded', () => {
@@ -12,6 +13,12 @@ document.addEventListener('DOMContentLoaded', () => {
     fetchState();
     setInterval(fetchState, 2000);
     setInterval(updateClock, 1000);
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            closePositionDetail();
+            closeKillSwitchModal();
+        }
+    });
 });
 
 // ----------------------------------------------------------------------
@@ -59,6 +66,11 @@ async function fetchState() {
 
         // 2. Dispatch to Active and Registered Modules
         dispatchTabUpdates(data);
+
+        // 3. Keep Position Detail Modal synced live if open
+        if (activeDetailPositionKey) {
+            renderPositionDetailModal(activeDetailPositionKey.symbol, activeDetailPositionKey.productType);
+        }
     } catch (err) {
         console.error('State poll failed:', err);
         const pulse = document.getElementById('market-phase-badge');
@@ -216,6 +228,159 @@ async function executeKillSwitch() {
         if (btn) {
             btn.disabled = false;
             btn.textContent = 'Confirm & Flatten All';
+        }
+    }
+}
+
+function escapeAttr(val) {
+    return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function formatHoldingDuration(mins, daysHeld) {
+    const m = Math.max(0, Number(mins || 0));
+    const d = Number(daysHeld || 0);
+    if (d > 0) {
+        const hrs = Math.floor((m % 1440) / 60);
+        return `${d}d ${hrs}h (${m}m)`;
+    }
+    if (m >= 60) {
+        const h = Math.floor(m / 60);
+        const rem = m % 60;
+        return `${h}h ${rem}m`;
+    }
+    return `${m} min`;
+}
+
+function openPositionDetail(symbol, productType) {
+    activeDetailPositionKey = { symbol: String(symbol || ''), productType: String(productType || '') };
+    renderPositionDetailModal(activeDetailPositionKey.symbol, activeDetailPositionKey.productType);
+    const modal = document.getElementById('position-detail-modal');
+    if (modal) modal.style.display = 'flex';
+}
+
+function closePositionDetail() {
+    activeDetailPositionKey = null;
+    const modal = document.getElementById('position-detail-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+function renderPositionDetailModal(symbol, productType) {
+    const positions = (lastStateData && lastStateData.positions) ? lastStateData.positions : [];
+    const pos = positions.find(p =>
+        String(p.symbol) === String(symbol) &&
+        (!productType || String(p.product_type || '').toUpperCase() === String(productType).toUpperCase())
+    ) || positions.find(p => String(p.symbol) === String(symbol));
+    if (!pos) return;
+
+    const ptype = String(pos.product_type || 'INTRADAY').toUpperCase();
+    const side = String(pos.side || 'LONG').toUpperCase();
+    const pnl = Number(pos.pnl || 0);
+    const pnlPct = Number(pos.pnl_pct || 0);
+    const pnlPrefix = pnl >= 0 ? '+' : '';
+    const pnlClass = pnl >= 0 ? 'text-up' : 'text-down';
+
+    document.getElementById('pos-detail-symbol').textContent = pos.symbol || '--';
+    document.getElementById('pos-detail-strategy').textContent = pos.strategy || 'Algorithmic Setup';
+
+    const deskPill = document.getElementById('pos-detail-desk-pill');
+    if (deskPill) {
+        deskPill.textContent = ptype;
+        deskPill.className = 'pill ' + (ptype === 'FNO' ? 'pill-cyan' : (ptype === 'SWING' ? 'pill-emerald' : 'pill-amber'));
+    }
+
+    const sidePill = document.getElementById('pos-detail-side-pill');
+    if (sidePill) {
+        sidePill.textContent = side;
+        sidePill.className = 'pill ' + ((side === 'LONG' || side === 'BUY') ? 'pill-emerald' : 'pill-rose');
+    }
+
+    const pnlEl = document.getElementById('pos-detail-pnl');
+    if (pnlEl) {
+        pnlEl.textContent = `${pnlPrefix}${formatINR(pnl)}`;
+        pnlEl.className = 'font-mono ' + pnlClass;
+    }
+    const pnlPctEl = document.getElementById('pos-detail-pnl-pct');
+    if (pnlPctEl) {
+        pnlPctEl.textContent = `(${pnlPrefix}${pnlPct.toFixed(2)}%)`;
+        pnlPctEl.className = 'font-mono ' + pnlClass;
+    }
+
+    document.getElementById('pos-detail-opened').textContent =
+        pos.opened_at_ist || (pos.opened_at ? String(pos.opened_at).replace('T', ' ').slice(0, 19) : '--');
+    document.getElementById('pos-detail-duration').textContent =
+        formatHoldingDuration(pos.holding_minutes, pos.days_held);
+
+    const entryPx = Number(pos.entry_price || 0);
+    const currPx = Number(pos.current_price || entryPx);
+    const targetPx = pos.target ? Number(pos.target) : 0;
+    const slPx = pos.stop_loss ? Number(pos.stop_loss) : 0;
+
+    document.getElementById('pos-detail-entry').textContent = formatINR(entryPx);
+    document.getElementById('pos-detail-current').textContent = formatINR(currPx);
+    document.getElementById('pos-detail-target').textContent = targetPx > 0 ? formatINR(targetPx) : 'Dynamic / Trail';
+    document.getElementById('pos-detail-sl').textContent = slPx > 0 ? formatINR(slPx) : '--';
+    document.getElementById('pos-detail-qty').textContent = String(pos.qty || 0);
+
+    const capUsed = Number(pos.entry_cost || (entryPx * Number(pos.qty || 1)));
+    document.getElementById('pos-detail-cap').textContent = formatINR(capUsed);
+    document.getElementById('pos-detail-cap-label').textContent =
+        (ptype === 'FNO' && side !== 'LONG' && side !== 'BUY') ? 'Margin / Risk Reserved' : 'Capital / Cost Deployed';
+
+    const fnoSection = document.getElementById('pos-detail-fno-section');
+    const isFno = ptype === 'FNO' || Boolean(pos.option_type) || Boolean(pos.expiry_date) || (Array.isArray(pos.legs) && pos.legs.length > 0);
+    if (fnoSection) {
+        fnoSection.style.display = isFno ? 'block' : 'none';
+    }
+    if (isFno) {
+        const optType = String(pos.option_type || '').toUpperCase();
+        const optDisplay = pos.option_label || (optType === 'CE' ? 'Call (CE)' : (optType === 'PE' ? 'Put (PE)' : (optType || 'F&O Option')));
+        document.getElementById('pos-detail-opt-type').textContent = optDisplay;
+        document.getElementById('pos-detail-expiry').textContent = pos.expiry_date || '--';
+        const strikeVal = Number(pos.strike_price || 0);
+        document.getElementById('pos-detail-strike').textContent = strikeVal > 0 ? strikeVal.toLocaleString('en-IN') : '--';
+
+        const symStr = String(pos.symbol || '');
+        const underlying = symStr.includes('BANKNIFTY') ? 'BANKNIFTY' : (symStr.includes('NIFTY') ? 'NIFTY' : (pos.sector || 'F&O'));
+        document.getElementById('pos-detail-underlying').textContent = `${underlying} (${pos.sleeve || 'fno'})`;
+
+        let legs = Array.isArray(pos.legs) ? pos.legs : [];
+        if (legs.length === 0 && typeof pos.legs_info === 'string' && pos.legs_info.trim()) {
+            try {
+                const parsed = JSON.parse(pos.legs_info);
+                if (Array.isArray(parsed)) legs = parsed;
+            } catch (e) {
+                legs = [];
+            }
+        }
+        const legsWrap = document.getElementById('pos-detail-legs-wrap');
+        const legsList = document.getElementById('pos-detail-legs-list');
+        if (legsWrap && legsList) {
+            if (legs.length > 0) {
+                legsWrap.style.display = 'block';
+                legsList.innerHTML = legs.map(leg => {
+                    const act = String(leg.action || side).toUpperCase();
+                    const ltype = String(leg.type || optType || '').toUpperCase();
+                    const ltypeLabel = ltype === 'CE' ? 'Call (CE)' : (ltype === 'PE' ? 'Put (PE)' : ltype);
+                    const pillCls = act === 'BUY' ? 'pill-emerald' : 'pill-rose';
+                    const name = escapeAttr(leg.name || `${underlying} ${leg.strike || ''} ${ltype}`);
+                    return `
+                        <div class="pos-detail-leg-row">
+                            <div style="display:flex; align-items:center; gap:8px;">
+                                <span class="pill ${pillCls}">${escapeAttr(act)}</span>
+                                <span class="font-mono" style="font-weight:700;">${name}</span>
+                            </div>
+                            <span class="font-mono" style="color:var(--text-muted);">${escapeAttr(ltypeLabel)} · Qty ${escapeAttr(leg.qty || pos.qty || '')}</span>
+                        </div>`;
+                }).join('');
+            } else {
+                legsWrap.style.display = 'none';
+                legsList.innerHTML = '';
+            }
         }
     }
 }

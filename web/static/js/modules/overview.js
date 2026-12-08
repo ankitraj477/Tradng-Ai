@@ -291,7 +291,7 @@ function renderAllPositions(positions) {
         const badgeColor = ptype === 'FNO' ? 'pill-cyan' : (ptype === 'SWING' ? 'pill-emerald' : 'pill-amber');
 
         return `
-            <div class="position-card">
+            <div class="position-card" data-symbol="${escapeAttr(pos.symbol)}" data-product="${escapeAttr(ptype)}" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
                         <div class="position-symbol">${pos.symbol}</div>
@@ -312,6 +312,7 @@ function renderAllPositions(positions) {
                     <div class="meta-row"><span>Stop Loss:</span> <span class="meta-val">${formatINR(pos.stop_loss)}</span></div>
                     <div class="meta-row"><span>Target:</span> <span class="meta-val">${formatINR(pos.target)}</span></div>
                 </div>
+                <div class="pos-card-hint">Click for entry time &amp; full details →</div>
             </div>`;
     }).join('');
 }

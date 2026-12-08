@@ -730,7 +730,16 @@ class TradingEngine:
         # --------------------------------------------------
 
         max_stale = float((self.cfg.get("market") or {}).get("data_max_age_seconds", 420))
-        health_ok, health_reason = self.kill_switch.check_health(max_stale_seconds=max_stale)
+        ist_now = now_ist()
+        in_open_grace = (
+            self.cfg.get("live_data")
+            and ist_now.hour == 9
+            and 15 <= ist_now.minute < 18
+        )
+        if not in_open_grace and (not self.cfg.get("live_data") or market_open()):
+            health_ok, health_reason = self.kill_switch.check_health(max_stale_seconds=max_stale)
+        else:
+            health_ok, health_reason = True, "OPEN_GRACE_OR_CLOSED"
         tripped, kill_reason = self.kill_switch.is_tripped()
         if tripped or not health_ok:
             self.db.log(
@@ -1133,7 +1142,13 @@ class TradingEngine:
 
             if now >= next_health_check:
                 try:
-                    if not self.cfg.get("live_data") or market_open():
+                    ist_wd = now_ist()
+                    wd_open_grace = (
+                        self.cfg.get("live_data")
+                        and ist_wd.hour == 9
+                        and 15 <= ist_wd.minute < 18
+                    )
+                    if not wd_open_grace and (not self.cfg.get("live_data") or market_open()):
                         self.kill_switch.check_health(
                             max_stale_seconds=float((self.cfg.get("market") or {}).get("data_max_age_seconds", 420))
                         )

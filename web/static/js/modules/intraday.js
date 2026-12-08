@@ -115,7 +115,7 @@ function renderIntradayPositions(positions) {
         const pnlPrefix = pnl >= 0 ? '+' : '';
 
         return `
-            <div class="position-card" style="border-left: 3px solid var(--amber);">
+            <div class="position-card" style="border-left: 3px solid var(--amber);" data-symbol="${escapeAttr(pos.symbol)}" data-product="INTRADAY" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
                         <div class="position-symbol">${pos.symbol}</div>
@@ -136,6 +136,7 @@ function renderIntradayPositions(positions) {
                     <div class="meta-row"><span>Stop Loss:</span> <span class="meta-val text-down">${formatINR(pos.stop_loss)}</span></div>
                     <div class="meta-row"><span>Target:</span> <span class="meta-val text-up">${formatINR(pos.target)}</span></div>
                 </div>
+                <div class="pos-card-hint">Click for entry time &amp; full details →</div>
             </div>`;
     }).join('');
 }

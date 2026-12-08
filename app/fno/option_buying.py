@@ -221,29 +221,47 @@ class OptionBuyingStrategy(BaseDeskStrategy):
         expiry = self.chain.get_next_expiry(index_name=index_name, min_dte=2, calendar=self.chain.calendar)
         lot_size = self.chain.get_lot_size(index_name)
 
-        # Select ATM strike (~0.52 delta) priced from live option chain or Black-Scholes IV
-        strike = atm
-        priced_leg = self.chain.price_leg(
-            index_name=index_name,
-            strike=strike,
-            option_type=option_type,
-            expiry_date=expiry,
-            spot=spot,
-            iv=iv,
-            action="BUY",
-        )
-        est_premium = float(priced_leg["fill_price"])
-
+        # Select ATM strike (~0.52 delta) first; if cost exceeds budget, step 1-4 OTM strikes (|delta| >= 0.25)
+        from .index_chain import STRIKE_INTERVALS
+        step = STRIKE_INTERVALS.get(index_name.upper(), 50)
+        max_capital_risk = context.get("max_loss_budget")
         sl_ratio = float(fno_cfg.get("option_buy_sl_ratio", 0.72))      # -28% wide stop
         tp_ratio = float(fno_cfg.get("option_buy_target_ratio", 1.65))  # +65% asymmetric target
 
-        stop_loss = round(max(1.0, est_premium * sl_ratio), 2)
-        target_px = round(est_premium * tp_ratio, 2)
-        total_cost = round(est_premium * lot_size, 2)
+        strike = atm
+        priced_leg = None
+        est_premium = 0.0
+        total_cost = 0.0
+        for mult in (0, 1, 2, 3, 4):
+            cand_strike = int(atm + (mult * step if option_type == "CE" else -mult * step))
+            cand_leg = self.chain.price_leg(
+                index_name=index_name,
+                strike=cand_strike,
+                option_type=option_type,
+                expiry_date=expiry,
+                spot=spot,
+                iv=iv,
+                action="BUY",
+            )
+            cand_prem = float(cand_leg["fill_price"])
+            cand_cost = round(cand_prem * lot_size, 2)
+            cand_delta = abs(float(cand_leg.get("delta") or 0.5))
+            if mult > 0 and cand_delta < 0.25:
+                break
+            strike = cand_strike
+            priced_leg = cand_leg
+            est_premium = cand_prem
+            total_cost = cand_cost
+            if max_capital_risk is None or total_cost <= float(max_capital_risk):
+                break
 
-        max_capital_risk = context.get("max_loss_budget")
+        if priced_leg is None or est_premium <= 0.0:
+            return None
         if max_capital_risk is not None and total_cost > float(max_capital_risk):
             return None
+
+        stop_loss = round(max(1.0, est_premium * sl_ratio), 2)
+        target_px = round(est_premium * tp_ratio, 2)
 
         legs = [
             {

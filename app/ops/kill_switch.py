@@ -94,9 +94,23 @@ class CentralKillSwitch:
             try:
                 meta = getattr(self.provider, "last_batch_stats", {}) or {}
                 last_update = meta.get("timestamp")
+                # Startup placeholder (_empty_batch_stats(0)): do not false-trip before first scan
+                if "requested" in meta and int(meta.get("requested") or 0) == 0:
+                    last_update = None
                 if last_update:
                     age = (time.time() - float(last_update))
                     if age > float(max_stale_seconds):
+                        # Verify with live index quote before tripping permanent kill switch:
+                        # scanner batches may be idle when equity allocation is 0% or positions are full.
+                        if hasattr(self.provider, "quote"):
+                            try:
+                                probe = self.provider.quote("^NSEI")
+                                if probe and float(probe.get("price") or 0) > 0:
+                                    if isinstance(meta, dict):
+                                        meta["timestamp"] = time.time()
+                                    return True, "HEALTHY"
+                            except Exception:
+                                pass
                         msg = f"Market data stale (> {max_stale_seconds:.0f}s old: age={age:.1f}s)"
                         if self.alert_manager:
                             self.alert_manager.emit("CRITICAL", "DATA_OUTAGE", msg)

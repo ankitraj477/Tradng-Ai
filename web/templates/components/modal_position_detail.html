@@ -1,0 +1,91 @@
+<!-- Active Position Detail Modal -->
+<div id="position-detail-modal" class="modal-overlay" onclick="if (event.target === this) closePositionDetail();">
+    <div class="modal-content position-detail-modal-content">
+        <div class="pos-detail-header">
+            <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <span id="pos-detail-symbol" class="position-symbol" style="font-size:18px;">--</span>
+                    <span id="pos-detail-desk-pill" class="pill pill-cyan">--</span>
+                    <span id="pos-detail-side-pill" class="pill pill-emerald">--</span>
+                </div>
+                <div id="pos-detail-strategy" style="font-size:12px; color:var(--text-muted); margin-top:4px;">--</div>
+            </div>
+            <div style="display:flex; align-items:flex-start; gap:14px;">
+                <div style="text-align:right;">
+                    <div id="pos-detail-pnl" class="font-mono" style="font-size:18px; font-weight:800;">--</div>
+                    <div id="pos-detail-pnl-pct" class="font-mono" style="font-size:11px; color:var(--text-muted);">--</div>
+                </div>
+                <button onclick="closePositionDetail()" aria-label="Close position details" style="background:transparent; border:none; color:var(--text-muted); font-size:18px; cursor:pointer; line-height:1;">✕</button>
+            </div>
+        </div>
+
+        <div class="pos-detail-section-title">Execution &amp; Targets</div>
+        <div class="pos-detail-grid">
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Bought / Opened (IST)</span>
+                <span id="pos-detail-opened" class="pos-detail-value font-mono">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Holding Duration</span>
+                <span id="pos-detail-duration" class="pos-detail-value font-mono">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Bought / Entry Price</span>
+                <span id="pos-detail-entry" class="pos-detail-value font-mono">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Current Market Price</span>
+                <span id="pos-detail-current" class="pos-detail-value font-mono">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Target Price</span>
+                <span id="pos-detail-target" class="pos-detail-value font-mono text-up">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Stop Loss</span>
+                <span id="pos-detail-sl" class="pos-detail-value font-mono text-down">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label">Quantity</span>
+                <span id="pos-detail-qty" class="pos-detail-value font-mono">--</span>
+            </div>
+            <div class="pos-detail-item">
+                <span class="pos-detail-label" id="pos-detail-cap-label">Capital / Cost Deployed</span>
+                <span id="pos-detail-cap" class="pos-detail-value font-mono">--</span>
+            </div>
+        </div>
+
+        <div id="pos-detail-fno-section" style="display:none; margin-top:16px;">
+            <div class="pos-detail-section-title">F&amp;O Option Contract Details</div>
+            <div class="pos-detail-grid">
+                <div class="pos-detail-item">
+                    <span class="pos-detail-label">Option Type (Call / Put)</span>
+                    <span id="pos-detail-opt-type" class="pos-detail-value font-mono">--</span>
+                </div>
+                <div class="pos-detail-item">
+                    <span class="pos-detail-label">Expiry Date</span>
+                    <span id="pos-detail-expiry" class="pos-detail-value font-mono">--</span>
+                </div>
+                <div class="pos-detail-item">
+                    <span class="pos-detail-label">Primary Strike</span>
+                    <span id="pos-detail-strike" class="pos-detail-value font-mono">--</span>
+                </div>
+                <div class="pos-detail-item">
+                    <span class="pos-detail-label">Underlying / Sleeve</span>
+                    <span id="pos-detail-underlying" class="pos-detail-value font-mono">--</span>
+                </div>
+            </div>
+
+            <div id="pos-detail-legs-wrap" style="display:none; margin-top:12px;">
+                <div class="pos-detail-section-title">Option Legs Bought / Sold</div>
+                <div id="pos-detail-legs-list" class="pos-detail-legs-list"></div>
+            </div>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; margin-top:18px;">
+            <button onclick="closePositionDetail()" style="background:var(--bg-card); border:1px solid var(--border); color:var(--text-main); padding:8px 16px; border-radius:6px; font-weight:600; font-size:13px; cursor:pointer;">
+                Close
+            </button>
+        </div>
+    </div>
+</div>

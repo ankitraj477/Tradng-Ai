@@ -3,6 +3,7 @@ Overview & State API Blueprint
 Provides primary portfolio metrics, execution history, and state synchronization.
 """
 from datetime import datetime, timezone, timedelta
+import json
 from pathlib import Path
 from flask import Blueprint, jsonify, render_template, request, current_app
 
@@ -154,6 +155,40 @@ def state():
         position["pnl"] = round(pos_pnl, 2)
         position["pnl_pct"] = round(pos_pnl_pct, 2)
         position["market_value"] = round(curr * qty, 2)
+        opened_raw = position.get("opened_at")
+        opened_ist = ""
+        if opened_raw:
+            try:
+                dt_open = datetime.fromisoformat(str(opened_raw).replace("Z", "+00:00"))
+                if dt_open.tzinfo is None:
+                    dt_open = dt_open.replace(tzinfo=timezone.utc)
+                opened_ist = dt_open.astimezone(IST).strftime("%d %b %Y, %I:%M:%S %p IST")
+            except Exception:
+                opened_ist = str(opened_raw)
+        position["opened_at_ist"] = opened_ist
+
+        legs_parsed = []
+        raw_legs = position.get("legs_info")
+        if isinstance(raw_legs, list):
+            legs_parsed = raw_legs
+        elif isinstance(raw_legs, str) and raw_legs.strip():
+            try:
+                decoded = json.loads(raw_legs)
+                if isinstance(decoded, list):
+                    legs_parsed = decoded
+            except Exception:
+                legs_parsed = []
+        position["legs"] = legs_parsed
+
+        opt_type = str(position.get("option_type") or "").upper()
+        if opt_type == "CE":
+            position["option_label"] = "Call (CE)"
+        elif opt_type == "PE":
+            position["option_label"] = "Put (PE)"
+        elif opt_type == "CONDOR":
+            position["option_label"] = "Iron Condor (CE + PE)"
+        else:
+            position["option_label"] = opt_type or ("F&O Contract" if p_type == "FNO" else "")
 
     decisions = db.decisions(10)
     market = db.market()

@@ -120,7 +120,7 @@ function renderFnoSpreads(positions) {
         const targetDisp = pos.target ? formatINR(pos.target) : formatINR(entryPrem * (isLongBuy ? 1.65 : 0.5));
 
         return `
-            <div class="position-card" style="border-left: 3px solid ${isLongBuy ? 'var(--emerald)' : 'var(--cyan)'};">
+            <div class="position-card" style="border-left: 3px solid ${isLongBuy ? 'var(--emerald)' : 'var(--cyan)'};" data-symbol="${escapeAttr(pos.symbol)}" data-product="FNO" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
                         <div class="position-symbol">${pos.symbol}</div>
@@ -141,6 +141,7 @@ function renderFnoSpreads(positions) {
                     <div class="meta-row"><span>${isLongBuy ? 'Cost Deployed:' : 'Margin Reserved:'}</span> <span class="meta-val">${formatINR(capUsed)}</span></div>
                     <div class="meta-row"><span>Expiry Date:</span> <span class="meta-val font-mono">${pos.expiry_date || 'Thursday'}</span></div>
                 </div>
+                <div class="pos-card-hint">Click for option legs &amp; entry time →</div>
             </div>`;
     }).join('');
 }

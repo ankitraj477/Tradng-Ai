@@ -492,6 +492,8 @@ class YFinanceProvider(MarketDataProvider):
             except Exception:
                 pass
 
+            if isinstance(getattr(self, "last_batch_stats", None), dict):
+                self.last_batch_stats["timestamp"] = time.time()
             return df
 
         except Exception as exc:

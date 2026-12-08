@@ -209,8 +209,13 @@ class FnoDeskRunner:
         avail_cash = float(acc_budget.get("cash", 0.0) or 0.0)
         starting_cap = float(acc_budget.get("starting_capital", 10000.0) or 10000.0)
         # Capital-tier max-loss guardrail for INR 10,000 -> 50,000 scaling:
-        # Cap single-position risk/margin proportionally to desk budget so small accounts never over-concentrate.
-        max_loss_budget = max(avail_cash * fno_alloc_pct, min(avail_cash * 0.90, max(2000.0, starting_cap * fno_alloc_pct * 0.85)))
+        # On small accounts (<= ₹25k), 1 lot of NIFTY (65) / BANKNIFTY (30) needs ~₹4k-₹7.5k margin
+        # for defined-risk spreads or liquid strikes, so allow up to 85% of available cash when F&O is enabled.
+        base_budget = avail_cash * fno_alloc_pct
+        if avail_cash <= 25000.0 and fno_alloc_pct >= 0.40:
+            max_loss_budget = max(base_budget, min(avail_cash * 0.85, max(7500.0, starting_cap * 0.85)))
+        else:
+            max_loss_budget = max(base_budget, min(avail_cash * 0.90, max(2000.0, starting_cap * fno_alloc_pct * 0.85)))
         fno_context = {"regime": current_regime, "max_loss_budget": max_loss_budget}
 
         for index_sym in ("NIFTY", "BANKNIFTY"):
@@ -238,21 +243,20 @@ class FnoDeskRunner:
                         "product_type": "FNO",
                     }
                     lot_qty = int(spread.get("lot_size") or self.chain_manager.get_lot_size(index_sym))
-                    if self.risk.approve(spread_proposal, lot_qty) != "APPROVE":
-                        continue
-                    self.db.add_decision({
-                        "symbol": index_sym,
-                        "action": "SELL_SPREAD",
-                        "confidence": 85.0,
-                        "strategy": spread["strategy"],
-                        "reason": (
-                            f"F&O Defined Risk Setup: {spread['strategy']} on {index_sym}. "
-                            f"Net Credit: ₹{spread['price']:.2f}, Max Loss: ₹{spread['max_loss']:.2f}, "
-                            f"50% Target: ₹{spread['target']:.2f}, Expiry: {spread['expiry_date']}"
-                        ),
-                        "risk_decision": "APPROVED" if is_open else "QUEUED_AMO"
-                    })
-                    self.execution.open_spread(spread, lots=1)
+                    if self.risk.approve(spread_proposal, lot_qty) == "APPROVE":
+                        self.db.add_decision({
+                            "symbol": index_sym,
+                            "action": "SELL_SPREAD",
+                            "confidence": 85.0,
+                            "strategy": spread["strategy"],
+                            "reason": (
+                                f"F&O Defined Risk Setup: {spread['strategy']} on {index_sym}. "
+                                f"Net Credit: ₹{spread['price']:.2f}, Max Loss: ₹{spread['max_loss']:.2f}, "
+                                f"50% Target: ₹{spread['target']:.2f}, Expiry: {spread['expiry_date']}"
+                            ),
+                            "risk_decision": "APPROVED" if is_open else "QUEUED_AMO"
+                        })
+                        self.execution.open_spread(spread, lots=1)
                 elif not is_fast_tick:
                     self.db.log("INFO", f"[F&O Research] Spread stand-down on {index_sym}: S/R boundary or market regime ({current_regime}) did not qualify.")
 

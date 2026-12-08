@@ -106,12 +106,14 @@ class IronCondorStrategy(BaseDeskStrategy):
         # Strike width & BS delta-anchored short strike outside S1 / R1
         delta_put = self._find_target_delta_strike(spot, expiry, iv, "PE", idx, target_delta=0.18)
         delta_call = self._find_target_delta_strike(spot, expiry, iv, "CE", idx, target_delta=0.18)
+        budget_hint = context.get("max_loss_budget")
+        small_budget = budget_hint is not None and float(budget_hint) < 9000.0
         if idx == "NIFTY":
-            wing_width = 150
+            wing_width = 100 if small_budget else 150
             short_put = self.chain.round_strike(min(delta_put, s1 - 50), idx)
             short_call = self.chain.round_strike(max(delta_call, r1 + 50), idx)
         else:
-            wing_width = 300
+            wing_width = 200 if small_budget else 300
             short_put = self.chain.round_strike(min(delta_put, s1 - 100), idx)
             short_call = self.chain.round_strike(max(delta_call, r1 + 100), idx)
 

@@ -84,7 +84,7 @@ function renderSwingPositions(positions) {
         const retPct = ((curPx - entryPx) / entryPx) * 100;
 
         return `
-            <div class="position-card" style="border-left: 3px solid var(--emerald);">
+            <div class="position-card" style="border-left: 3px solid var(--emerald);" data-symbol="${escapeAttr(pos.symbol)}" data-product="SWING" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
                         <div class="position-symbol">${pos.symbol}</div>
@@ -106,6 +106,7 @@ function renderSwingPositions(positions) {
                     <div class="meta-row"><span>Target Tier:</span> <span class="meta-val text-up">${formatINR(pos.target)}</span></div>
                     <div class="meta-row"><span>Opened:</span> <span class="meta-val">${pos.opened_at ? pos.opened_at.slice(0, 10) : 'Active'}</span></div>
                 </div>
+                <div class="pos-card-hint">Click for entry time &amp; full details →</div>
             </div>`;
     }).join('');
 }
