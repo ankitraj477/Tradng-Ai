@@ -46,8 +46,12 @@ class IndexChainManager:
         self._spot_time = {}
         self._chain_cache = {}
         self._chain_time = {}
-        # Apply 5-second network cache only to live providers (with _download) to protect Yahoo Finance rate limits
-        self._cache_ttl = 5.0 if hasattr(provider, "_download") else 0.0
+        self._iv_cache = None
+        self._iv_time = 0.0
+        self._pcr_cache = {}
+        self._pcr_time = {}
+        # Apply 15-second network cache to live providers (with _download) to protect API rate limits
+        self._cache_ttl = 15.0 if hasattr(provider, "_download") else 0.0
 
     def get_lot_size(self, index_name: str = "NIFTY", ref_date: date = None) -> int:
         """Resolve date-effective NSE contract lot size from config/strategy.json."""
@@ -120,7 +124,14 @@ class IndexChainManager:
         return int(round(spot / interval) * interval)
 
     def get_iv(self, default_iv: float = 0.14) -> float:
-        return estimate_vix_iv(self.provider, default_iv=default_iv)
+        now = _time.time()
+        if self._cache_ttl > 0 and self._iv_cache is not None and (now - self._iv_time) < max(30.0, self._cache_ttl):
+            return self._iv_cache
+        iv = estimate_vix_iv(self.provider, default_iv=default_iv)
+        if self._cache_ttl > 0:
+            self._iv_cache = iv
+            self._iv_time = now
+        return iv
 
     def get_iv_rank(self, current_iv: float = None) -> float:
         iv = current_iv if current_iv is not None else self.get_iv()
@@ -213,6 +224,9 @@ class IndexChainManager:
         available; otherwise derive empirical PCR from recent index price/trend skew.
         """
         key = index_name.upper()
+        now = _time.time()
+        if self._cache_ttl > 0 and key in self._pcr_cache and (now - self._pcr_time.get(key, 0.0)) < max(15.0, self._cache_ttl):
+            return self._pcr_cache[key]
         snap = self.get_option_chain(key)
         if snap:
             put_oi = float(snap.get("total_put_oi") or 0.0)
@@ -226,7 +240,11 @@ class IndexChainManager:
                     elif typ == "CE":
                         call_oi += oi
             if call_oi > 0.0 and put_oi > 0.0:
-                return round(put_oi / call_oi, 3)
+                pcr_val = round(put_oi / call_oi, 3)
+                if self._cache_ttl > 0:
+                    self._pcr_cache[key] = pcr_val
+                    self._pcr_time[key] = now
+                return pcr_val
 
         # Fallback from recent intraday index return skew when option chain is absent
         symbol = "^NSEI" if key == "NIFTY" else "^NSEBANK"
@@ -241,8 +259,11 @@ class IndexChainManager:
                         spot = float(closes.iloc[-1])
                         rel = (spot - ema20) / max(1.0, ema20)
                         # Put writing builds when spot holds above EMA (bullish), call writing when below
-                        pcr_est = 1.0 + max(-0.28, min(0.32, rel * 25.0))
-                        return round(pcr_est, 3)
+                        pcr_est = round(1.0 + max(-0.28, min(0.32, rel * 25.0)), 3)
+                        if self._cache_ttl > 0:
+                            self._pcr_cache[key] = pcr_est
+                            self._pcr_time[key] = now
+                        return pcr_est
             except Exception:
                 pass
         return 1.00
