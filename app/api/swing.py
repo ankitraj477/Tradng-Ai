@@ -42,7 +42,7 @@ def swing_state():
         entry = float(p.get("entry_price", 0) or 0)
         curr = float(p.get("current_price", entry) or entry)
         side = str(p.get("side", "LONG")).upper()
-        pos_pnl = (curr - entry) * qty if side == "LONG" else (entry - curr) * qty
+        pos_pnl = (curr - entry) * qty if side in ("LONG", "BUY") else (entry - curr) * qty
         p["pnl"] = round(pos_pnl, 2)
         p["pnl_pct"] = round(((pos_pnl / (entry * qty)) * 100) if (entry * qty) > 0 else 0.0, 2)
         p["market_value"] = round(curr * qty, 2)

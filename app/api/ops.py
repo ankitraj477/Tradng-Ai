@@ -80,7 +80,6 @@ def stream_logs():
     return jsonify({"logs": logs, "count": len(logs)})
 
 
-@ops_bp.route("/api/capital-allocation", methods=["GET", "POST"])
 @ops_bp.route("/api/allocation", methods=["GET", "POST"])
 def handle_capital_allocation_alias():
     """Hyphenated route for backward compatibility."""

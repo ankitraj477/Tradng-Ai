@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from flask import Flask
 
-from .api.overview import _enrich_trade
+from .api.overview import _enrich_trade  # Re-exported for backward compatibility
 from .api import register_blueprints
 from .learning import LearningEngine
 from .news_archive import NewsArchive
@@ -72,19 +72,30 @@ def create_app(db, cfg=None, provider=None, learning=None, news_archive=None):
 
 
 def _load_runtime():
-    import json
+    from .config import load_config
     from .db import DB
 
     root = Path(__file__).resolve().parent.parent
-    config_path = root / "config" / "default.json"
-    with open(config_path, "r", encoding="utf-8") as file:
-        cfg = json.load(file)
+    cfg = load_config()
 
-    data_dir = root / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    db = DB(str(data_dir / "trader.db"))
+    db_path = cfg.get("database_path") or str(root / "data" / "trader.db")
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    db = DB(db_path)
     db.ensure_account(cfg["capital"]["starting"], cfg["capital"]["target"])
-    return create_app(db=db, cfg=cfg)
+
+    provider = None
+    if cfg.get("live_data"):
+        try:
+            from .data.nifty500_provider import Nifty500Provider
+            m_cfg = cfg.get("market", {})
+            provider = Nifty500Provider(
+                max_age_seconds=m_cfg.get("live_data_max_age_seconds", 420),
+                min_fresh_data_coverage_pct=m_cfg.get("min_fresh_data_coverage_pct", 0.70),
+            )
+        except Exception:
+            provider = None
+
+    return create_app(db=db, cfg=cfg, provider=provider)
 
 
 def get_app():

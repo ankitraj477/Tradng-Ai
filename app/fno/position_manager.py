@@ -62,13 +62,13 @@ class FNOPositionManager:
                 current_premium = float(p.get("current_price") or entry_credit)
                 fno_cfg = self.cfg.get("fno", {})
                 target_ratio = float(fno_cfg.get("profit_target_ratio", 0.50))
+                stop_mult = float(fno_cfg.get("stop_loss_multiple", 2.0))
                 target_premium = float(p.get("target") or (entry_credit * target_ratio))
-                stop_loss_premium = float(p.get("stop_loss") or (entry_credit * 2.0))
+                stop_loss_premium = float(p.get("stop_loss") or (entry_credit * stop_mult))
                 expiry_date = str(p.get("expiry_date") or "")
                 underlying = "BANKNIFTY" if "BANKNIFTY" in symbol else "NIFTY"
 
                 # 1. Expiry Day / Past Expiry Final Square-Off
-                # Checked prior to spot gate so expired contracts never linger if spot is delayed
                 if expiry_date:
                     is_past_expiry = expiry_date < today_str
                     is_expiry_day = (expiry_date == today_str and is_expiry_square_off_time)
@@ -77,7 +77,7 @@ class FNOPositionManager:
                         closed += 1
                         continue
 
-                # 1b. DTE <= 3 Short-Gamma Risk Exit for multi-leg Credit Spreads / Condors
+                # 1b. DTE Short-Gamma Risk Exit for multi-leg Credit Spreads / Condors
                 if expiry_date and p.get("legs_info") and not is_long_option_position(p):
                     try:
                         exp_d = datetime.strptime(expiry_date[:10], "%Y-%m-%d").date()
@@ -212,7 +212,8 @@ class FNOPositionManager:
                 iv = estimate_vix_iv(getattr(self.chain, "provider", None) if self.chain else None)
                 snap = fetch_option_chain_snapshot(getattr(self.chain, "provider", None) if self.chain else None, underlying, expiry_date=expiry_date)
                 delta_breach_limit = float(fno_cfg.get("delta_breach_limit", 0.35))
-                if not is_opening_settlement and legs and spot > 0 and expiry_date and abs(spot - baseline_spot) / max(1.0, baseline_spot) <= 0.06:
+                is_sane_spot = (baseline_spot <= 0) or (abs(spot - baseline_spot) / baseline_spot <= 0.25)
+                if not is_opening_settlement and legs and spot > 0 and expiry_date and is_sane_spot:
                     try:
                         mtm_now = price_multi_leg_structure(legs, spot=spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=now_dt)
                         if mtm_now["max_short_delta"] >= delta_breach_limit:
@@ -227,12 +228,11 @@ class FNOPositionManager:
                         pass
 
                 should_recalculate = (days_held > 0) or (elapsed_secs >= 1.0)
-                if not is_already_triggered and should_recalculate and opened_dt_val and expiry_date:
+                if not is_already_triggered and should_recalculate and opened_dt_val and expiry_date and is_sane_spot:
                     try:
                         if legs and spot > 0:
-                            eval_spot = baseline_spot if (baseline_spot > 0 and abs(spot - baseline_spot) / baseline_spot > 0.04) else spot
                             effective_now = now_dt if elapsed_secs >= 1.0 else datetime.fromtimestamp(opened_dt_val.timestamp() + days_held * 86400.0, tz=IST)
-                            mtm_now = price_multi_leg_structure(legs, spot=eval_spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=effective_now)
+                            mtm_now = price_multi_leg_structure(legs, spot=spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=effective_now)
                             if mtm_now["source"] == "option_chain":
                                 new_premium = float(mtm_now["net_credit_mid"])
                             else:
@@ -245,8 +245,8 @@ class FNOPositionManager:
                             time_fraction = min(1.0, max(0.0, elapsed / total_span))
                             new_premium = entry_credit * max(0.10, 1.0 - (0.65 * (time_fraction ** 0.5)))
 
-                        current_premium = round(max(0.05, min(wing_width, min(entry_credit * 3.0, new_premium))), 2)
-                        self.db.update_current_price(symbol, current_premium)
+                        current_premium = round(max(0.05, min(wing_width, new_premium)), 2)
+                        self.db.update_current_price(symbol, current_premium, product_type="FNO")
                     except Exception as val_err:
                         self.db.log("DEBUG", f"FNO valuation fallback for {symbol}: {val_err!r}")
 
@@ -275,14 +275,12 @@ class FNOPositionManager:
                     closed += 1
                     continue
 
-                # 5. Stop Loss Rule (Premium expanded beyond stop loss limit)
+                # 5. Stop Loss Rule (Slippage-capped exit fill near contractual stop trigger)
                 if current_premium >= stop_loss_premium:
                     if is_opening_settlement:
-                        # Allow opening spread widening & opening tick noise to settle during first 120 seconds of session
                         continue
-                    # Fill at realistic stop loss price with institutional slippage modeling (capped at 10% past stop)
-                    fill_premium = min(current_premium, round(stop_loss_premium * 1.10, 2))
-                    self.execution.close(symbol, fill_premium, "Option Stop Loss (Adverse Move)")
+                    sl_fill_price = round(min(current_premium, stop_loss_premium * 1.10), 2) if stop_loss_premium > 0 else current_premium
+                    self.execution.close(symbol, sl_fill_price, "Option Stop Loss (Adverse Move)")
                     closed += 1
                     continue
 
@@ -307,9 +305,12 @@ class FNOPositionManager:
         """
         symbol = p["symbol"]
         entry_premium = float(p["entry_price"])
+        fno_cfg = self.cfg.get("fno", {})
         current_premium = float(p.get("current_price") or entry_premium)
-        target_premium = float(p.get("target") or (entry_premium * 1.65))
-        stop_loss_premium = float(p.get("stop_loss") or (entry_premium * 0.72))
+        tp_ratio = float(fno_cfg.get("option_buy_target_ratio", 1.65))
+        sl_ratio = float(fno_cfg.get("option_buy_sl_ratio", 0.72))
+        target_premium = float(p.get("target") or (entry_premium * tp_ratio))
+        stop_loss_premium = float(p.get("stop_loss") or (entry_premium * sl_ratio))
         expiry_date = str(p.get("expiry_date") or "")
         option_type = str(p.get("option_type") or ("CE" if symbol.endswith("CE") else "PE")).upper()
         underlying = "BANKNIFTY" if "BANKNIFTY" in symbol else "NIFTY"
@@ -326,7 +327,8 @@ class FNOPositionManager:
 
         baseline_spot = float(p.get("atr") or 0.0)
         strike = float(p.get("strike_price") or 0.0)
-        if spot > 0 and baseline_spot > 0 and strike > 0 and abs(spot - baseline_spot) / baseline_spot <= 0.06:
+        is_sane_spot = (baseline_spot <= 0) or (abs(spot - baseline_spot) / baseline_spot <= 0.25)
+        if spot > 0 and baseline_spot > 0 and strike > 0 and is_sane_spot:
             try:
                 provider = getattr(self.chain, "provider", None) if self.chain else None
                 iv = estimate_vix_iv(provider)
@@ -339,10 +341,10 @@ class FNOPositionManager:
                     est_premium = round(max(0.50, entry_premium + (float(mtm_now["mid"]) - float(mtm_entry["mid"]))), 2)
                 if current_premium > stop_loss_premium and current_premium < target_premium:
                     current_premium = est_premium
-                    self.db.update_current_price(symbol, current_premium)
+                    self.db.update_current_price(symbol, current_premium, product_type="FNO")
             except Exception:
                 pass
-        elif spot > 0 and baseline_spot > 0 and abs(spot - baseline_spot) / baseline_spot <= 0.06:
+        elif spot > 0 and baseline_spot > 0 and is_sane_spot:
             pts_move = (spot - baseline_spot) if option_type == "CE" else (baseline_spot - spot)
             move_pct = pts_move / baseline_spot
             atm_ref = baseline_spot * 0.0055
@@ -351,7 +353,7 @@ class FNOPositionManager:
             est_premium = round(max(0.50, entry_premium + pts_move * eff_delta - entry_premium * 0.08 * min(3.0, elapsed_secs / 86400.0)), 2)
             if current_premium > stop_loss_premium and current_premium < target_premium:
                 current_premium = est_premium
-                self.db.update_current_price(symbol, current_premium)
+                self.db.update_current_price(symbol, current_premium, product_type="FNO")
 
         # 2. Institutional Trailing Profit Locks (guarantee substantial profit, never ₹7 exits!)
         # Tier 1: At +35% gain, trail stop up to entry * 1.18 (locks +18% clear net profit after fees!)

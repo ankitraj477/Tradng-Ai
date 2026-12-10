@@ -6,7 +6,7 @@ Exempt from 15:10 IST EOD square-off; positions held 3 to 20 days.
 
 import time
 from datetime import datetime
-from ..market_hours import now_ist, market_open
+from ..market_hours import now_ist, market_open, holiday_name
 from ..universe import get_universe_symbols
 from .scanner import Stage2SwingScanner
 from .pullback_strategy import SwingPullbackStrategy
@@ -27,8 +27,10 @@ class SwingDeskRunner:
             self.risk = RiskManager(db, self.cfg)
         self.execution = SwingExecution(db, self.cfg)
         self.position_manager = SwingPositionManager(db, self.execution, provider, self.cfg)
-        self.scanner = Stage2SwingScanner(provider)
-        self.strategy = SwingPullbackStrategy(provider)
+        self.scanner = Stage2SwingScanner(provider, self.cfg)
+        self.strategy = SwingPullbackStrategy(provider, self.cfg)
+        self._scan_cache: tuple[float, list] = (0.0, [])
+        self._reject_log_ts: dict[str, float] = {}
 
     def cycle(self):
         return self.run_cycle()
@@ -39,22 +41,23 @@ class SwingDeskRunner:
         self.db.log("INFO", f"[Swing Desk] Starting cycle at {now.strftime('%H:%M:%S')} IST")
 
         # 1. Manage active swing delivery holdings (breakeven lock, dynamic multi-day runner, max 25-day hold)
-        today_date = now.strftime("%Y-%m-%d")
-        last_held_date = self.db.get_setting("last_swing_held_date", "")
-        if today_date != last_held_date:
-            self.db.increment_all_swing_days_held()
-            self.db.set_setting("last_swing_held_date", today_date)
+        if now.weekday() < 5 and not holiday_name(now):
+            today_date = now.strftime("%Y-%m-%d")
+            last_held_date = self.db.get_setting("last_swing_held_date", "")
+            if today_date != last_held_date:
+                self.db.increment_all_swing_days_held()
+                self.db.set_setting("last_swing_held_date", today_date)
 
         closed = self.position_manager.manage()
         if closed > 0:
             self.db.log("INFO", f"[Swing Desk] Managed and closed {closed} swing delivery positions")
 
-        # 1b. If market is open, fill any pending After-Market Orders (AMOs)
-        self._fill_pending_amos()
-
-        # 2. Check if auto trading is enabled
+        # 2. Check if auto trading is enabled BEFORE filling AMOs or placing entries
         if not self.db.is_auto_trading_enabled():
             return
+
+        # 1b. If market is open, fill any pending After-Market Orders (AMOs)
+        self._fill_pending_amos()
 
         # 2b. Fresh live-data gate before scanning for new entries (when market is open)
         if self.cfg.get("live_data", False) and market_open(now):
@@ -89,10 +92,16 @@ class SwingDeskRunner:
             self.db.log("INFO", f"[Swing Desk] Max concurrent swing holdings/orders reached ({len(current_active)} active, {len(pending_orders)} queued). Monitoring active trades.")
             return
 
-        # 5. Scan for Stage 2 Trend Template & 20 EMA Pullback candidates
+        # 5. Scan for Stage 2 Trend Template & 20 EMA Pullback candidates (5-min cache avoids 50x 1y downloads/min)
         is_open = market_open(now)
         universe = get_universe_symbols()
-        candidates = self.scanner.scan_stage2_candidates(universe[:50])
+        now_ts = time.time()
+        cache_ttl = float(self.cfg.get("swing", {}).get("scan_cache_seconds", 300.0))
+        if self._scan_cache[1] and (now_ts - self._scan_cache[0]) < cache_ttl:
+            candidates = self._scan_cache[1]
+        else:
+            candidates = self.scanner.scan_stage2_candidates(universe[:50])
+            self._scan_cache = (now_ts, candidates)
 
         for cand in candidates:
             # Re-check active swing count + pending orders inside loop
@@ -131,7 +140,7 @@ class SwingDeskRunner:
             setup["rr_ratio"] = setup.get("risk_reward", 2.5)
 
             price = float(setup["price"])
-            per_trade_cap = max_swing_desk_capital / 3.0
+            per_trade_cap = min(max_swing_desk_capital / 3.0, cash * 0.30)
             qty = int(per_trade_cap / price)
             if qty <= 0:
                 continue
@@ -149,30 +158,26 @@ class SwingDeskRunner:
                 "product_type": "SWING",
             }
             if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
-                self.db.log("INFO", f"[Swing Desk] RISK GATE: Rejected BUY {sym} (x{qty})")
-                continue
-            if (qty * price) > cash * 0.30:  # Never risk more than 30% of cash on one swing trade
-                qty = int((cash * 0.30) / price)
-            if qty <= 0:
-                continue
-
-            risk_proposal = {
-                "symbol": sym,
-                "action": "BUY",
-                "price": price,
-                "stop_loss": setup["stop_loss"],
-                "target": setup["target"],
-                "confidence": float(cand.get("score", 82.0) or 82.0),
-                "risk_reward": float(setup.get("rr_ratio", 2.5) or 2.5),
-                "sector": cand.get("sector", "Unknown"),
-                "adtv": cand.get("adtv"),
-                "product_type": "SWING",
-            }
-            if self.risk.approve(risk_proposal, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
-                self.db.log("INFO", f"[Swing Desk] RISK GATE: Rejected BUY {sym} (x{qty})")
+                ts_now = time.time()
+                if (ts_now - self._reject_log_ts.get(sym, 0.0)) >= 300.0:
+                    self._reject_log_ts[sym] = ts_now
+                    self.db.log("INFO", f"[Swing Desk] RISK GATE: Rejected BUY {sym} (x{qty})")
                 continue
 
-            # Record AI Research / Decision Stream on Dashboard
+            ok = self.execution.buy_delivery(
+                symbol=sym,
+                qty=qty,
+                price=price,
+                stop_loss=setup["stop_loss"],
+                target=setup["target"],
+                sector=cand.get("sector", "Unknown"),
+                adtv=cand.get("adtv"),
+                strategy=setup.get("strategy", "Stage-2 20 EMA Pullback"),
+            )
+            if not ok:
+                continue
+
+            # Record AI Research / Decision Stream on Dashboard only after order/holding succeeded
             self.db.add_decision({
                 "symbol": sym,
                 "action": "BUY",
@@ -188,41 +193,18 @@ class SwingDeskRunner:
                 "risk_decision": "APPROVED" if is_open else "QUEUED_RESEARCH"
             })
 
-            # When market is closed, queue After-Market Order (AMO) for 09:15 AM IST open
             if not is_open:
-                self.execution.buy_delivery(
-                    symbol=sym,
-                    qty=qty,
-                    price=price,
-                    stop_loss=setup["stop_loss"],
-                    target=setup["target"],
-                    sector=cand.get("sector", "Unknown"),
-                    adtv=cand.get("adtv"),
-                    strategy=setup.get("strategy", "Stage-2 20 EMA Pullback"),
-                )
                 self.db.log(
                     "INFO",
                     f"[Swing Desk] QUEUED AMO (Market Closed): {sym} qty={qty} @ ₹{price:.2f} "
                     f"(Target: ₹{setup['target']:.2f}, SL: ₹{setup['stop_loss']:.2f}). Scheduled for 09:15 AM IST open."
                 )
-                continue
-
-            # Execute directly when market is open
-            self.execution.buy_delivery(
-                symbol=sym,
-                qty=qty,
-                price=price,
-                stop_loss=setup["stop_loss"],
-                target=setup["target"],
-                sector=cand.get("sector", "Unknown"),
-                adtv=cand.get("adtv"),
-                strategy=setup.get("strategy", "Stage-2 20 EMA Pullback"),
-            )
-            self.db.log(
-                "INFO",
-                f"[Swing Desk] OPENED CNC DELIVERY: {sym} qty={qty} @ ₹{price:.2f} "
-                f"(Target: ₹{setup['target']:.2f}, SL: ₹{setup['stop_loss']:.2f}, R:R {setup['rr_ratio']}x)"
-            )
+            else:
+                self.db.log(
+                    "INFO",
+                    f"[Swing Desk] OPENED CNC DELIVERY: {sym} qty={qty} @ ₹{price:.2f} "
+                    f"(Target: ₹{setup['target']:.2f}, SL: ₹{setup['stop_loss']:.2f}, R:R {setup['rr_ratio']}x)"
+                )
 
     def _fill_pending_amos(self):
         """When market is open, validate and fill eligible After-Market Orders into active holdings."""
@@ -273,8 +255,36 @@ class SwingDeskRunner:
                     self.db.log("WARN", f"[AMO CANCELLED] {sym}: {reject_reason}")
                     continue
 
+                active_swing = self.db.positions_by_product("SWING")
+                if any(p.get("symbol") == sym for p in active_swing):
+                    self.db.cancel_order(o["id"], reason="Symbol already held in Swing desk")
+                    continue
+                if len(active_swing) >= 3:
+                    self.db.cancel_order(o["id"], reason="Max 3 concurrent swing positions reached")
+                    continue
+
+                rr = (float(tp) - fill_price) / max(fill_price - float(sl), 0.01) if (tp and sl and fill_price > float(sl)) else 2.5
+                risk_prop = {
+                    "symbol": sym,
+                    "action": "BUY",
+                    "price": fill_price,
+                    "stop_loss": sl,
+                    "target": tp,
+                    "confidence": 80.0,
+                    "risk_reward": rr,
+                    "sector": o.get("sector") or "Unknown",
+                    "adtv": o.get("adtv"),
+                    "product_type": "SWING",
+                }
+                if self.risk.approve(risk_prop, qty, regime_ctx={"allowed_sides": ["LONG"], "size_multiplier": 1.0}) != "APPROVE":
+                    self.db.cancel_order(o["id"], reason="Rejected by RiskManager at market open")
+                    self.db.log("WARN", f"[AMO CANCELLED] {sym}: Rejected by RiskManager at open")
+                    continue
+
                 ok = self.execution.buy_delivery(
                     sym, qty, fill_price, sl, tp, force_fill=True,
+                    sector=o.get("sector") or "Unknown",
+                    adtv=o.get("adtv"),
                     strategy=o.get("strategy") or "Swing Pullback",
                 )
                 if ok:

@@ -52,18 +52,22 @@ class OpeningRangeBreakoutStrategy(BaseStrategy):
         return self.decide(target, intraday_df, daily_df=daily_df)
 
     def calculate_opening_range(self, intraday_df, current_date):
-        """Extracts high, low, and mid of the 09:15 - 09:30 opening range for the date."""
+        """Extracts high, low, and mid of the opening range starting 09:15 IST."""
         df = intraday_df
         if df.index.tz is not None:
             df = df.tz_convert("Asia/Kolkata")
-        
+        else:
+            df = df.tz_localize("Asia/Kolkata")
+
         cur_date = current_date if hasattr(current_date, "strftime") else pd.to_datetime(current_date).date()
         session_bars = df[df.index.date == cur_date]
         if session_bars.empty:
             return None
 
-        # Filter bars in 09:15 <= t < 09:30 IST
-        orb_bars = session_bars.between_time("09:15", "09:29")
+        # Compute dynamic ORB end time from self.orb_minutes (default 15 -> 09:29)
+        total_min = 9 * 60 + 15 + max(1, self.orb_minutes) - 1
+        end_str = f"{total_min // 60:02d}:{total_min % 60:02d}"
+        orb_bars = session_bars.between_time("09:15", end_str)
         if orb_bars.empty:
             return None
 

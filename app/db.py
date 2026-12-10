@@ -68,7 +68,12 @@ class DB:
 
     def init(self):
         from .schema import SCHEMA
-        with self.conn() as c:c.executescript(SCHEMA)
+        with self.conn() as c:
+            c.executescript(SCHEMA)
+            c.execute("CREATE TABLE IF NOT EXISTS system_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            c.execute("CREATE TABLE IF NOT EXISTS daily_state(day TEXT PRIMARY KEY, start_equity REAL NOT NULL)")
+        self._settings_ready = True
+        self._daily_state_ready = True
 
     def migrate(self):
         # Backward-compatible schema migration for databases created before V8.1.
@@ -168,67 +173,107 @@ class DB:
         with self.conn() as c:
             c.execute("UPDATE positions SET atr=? WHERE symbol=?",(float(atr),symbol))
 
-    def update_current_price(self, symbol, price):
+    def update_current_price(self, symbol, price, sleeve=None, product_type=None):
         with self.conn() as c:
-            c.execute("UPDATE positions SET current_price=? WHERE symbol=?", (float(price), symbol))
+            if sleeve:
+                c.execute("UPDATE positions SET current_price=? WHERE symbol=? AND sleeve=?", (float(price), symbol, sleeve))
+            elif product_type:
+                c.execute("UPDATE positions SET current_price=? WHERE symbol=? AND UPPER(product_type)=?", (float(price), symbol, str(product_type).upper()))
+            else:
+                c.execute("UPDATE positions SET current_price=? WHERE symbol=?", (float(price), symbol))
 
-    def update_stop(self, symbol, stop_loss, max_stop_updates=5000):
+    def update_stop(self, symbol, stop_loss, max_stop_updates=5000, sleeve=None, product_type=None):
         """BUG-042: Added retention limit for stop_updates table."""
         with self.conn() as c:
-            row=c.execute("SELECT stop_loss FROM positions WHERE symbol=?",(symbol,)).fetchone()
+            if sleeve:
+                row=c.execute("SELECT stop_loss FROM positions WHERE symbol=? AND sleeve=?",(symbol, sleeve)).fetchone()
+            elif product_type:
+                row=c.execute("SELECT stop_loss FROM positions WHERE symbol=? AND UPPER(product_type)=?",(symbol, str(product_type).upper())).fetchone()
+            else:
+                row=c.execute("SELECT stop_loss FROM positions WHERE symbol=?",(symbol,)).fetchone()
             if not row: return
             old=float(row["stop_loss"]) if row["stop_loss"] is not None else None
             new=float(stop_loss)
             if old is not None and abs(old-new) < 1e-12: return
-            c.execute("UPDATE positions SET stop_loss=? WHERE symbol=?",(new,symbol))
+            if sleeve:
+                c.execute("UPDATE positions SET stop_loss=? WHERE symbol=? AND sleeve=?",(new,symbol,sleeve))
+            elif product_type:
+                c.execute("UPDATE positions SET stop_loss=? WHERE symbol=? AND UPPER(product_type)=?",(new,symbol,str(product_type).upper()))
+            else:
+                c.execute("UPDATE positions SET stop_loss=? WHERE symbol=?",(new,symbol))
             c.execute("INSERT INTO stop_updates(symbol,old_stop,new_stop,created_at) VALUES(?,?,?,?)",
                       (symbol,old,new,now()))
-            # BUG-042: Trim stop_updates to prevent unbounded growth
             c.execute("DELETE FROM stop_updates WHERE id <= (SELECT id FROM stop_updates ORDER BY id DESC LIMIT 1 OFFSET ?)", (max_stop_updates,))
 
-    def update_target(self, symbol, target):
+    def update_target(self, symbol, target, sleeve=None, product_type=None):
         with self.conn() as c:
-            c.execute("UPDATE positions SET target=? WHERE symbol=?", (float(target), symbol))
+            if sleeve:
+                c.execute("UPDATE positions SET target=? WHERE symbol=? AND sleeve=?", (float(target), symbol, sleeve))
+            elif product_type:
+                c.execute("UPDATE positions SET target=? WHERE symbol=? AND UPPER(product_type)=?", (float(target), symbol, str(product_type).upper()))
+            else:
+                c.execute("UPDATE positions SET target=? WHERE symbol=?", (float(target), symbol))
 
-    def update_stop_and_target(self, symbol, stop_loss, target, max_stop_updates=5000):
+    def update_stop_and_target(self, symbol, stop_loss, target, max_stop_updates=5000, sleeve=None, product_type=None):
         """Atomically update stop_loss and target for dynamic expansion."""
         with self.conn() as c:
-            row = c.execute("SELECT stop_loss, target FROM positions WHERE symbol=?", (symbol,)).fetchone()
+            if sleeve:
+                row = c.execute("SELECT stop_loss, target FROM positions WHERE symbol=? AND sleeve=?", (symbol, sleeve)).fetchone()
+            elif product_type:
+                row = c.execute("SELECT stop_loss, target FROM positions WHERE symbol=? AND UPPER(product_type)=?", (symbol, str(product_type).upper())).fetchone()
+            else:
+                row = c.execute("SELECT stop_loss, target FROM positions WHERE symbol=?", (symbol,)).fetchone()
             if not row: return
             old_stop = float(row["stop_loss"]) if row["stop_loss"] is not None else None
             new_stop = float(stop_loss)
             new_target = float(target)
-            c.execute("UPDATE positions SET stop_loss=?, target=? WHERE symbol=?", (new_stop, new_target, symbol))
+            if sleeve:
+                c.execute("UPDATE positions SET stop_loss=?, target=? WHERE symbol=? AND sleeve=?", (new_stop, new_target, symbol, sleeve))
+            elif product_type:
+                c.execute("UPDATE positions SET stop_loss=?, target=? WHERE symbol=? AND UPPER(product_type)=?", (new_stop, new_target, symbol, str(product_type).upper()))
+            else:
+                c.execute("UPDATE positions SET stop_loss=?, target=? WHERE symbol=?", (new_stop, new_target, symbol))
             if old_stop is None or abs(old_stop - new_stop) >= 1e-12:
                 c.execute("INSERT INTO stop_updates(symbol,old_stop,new_stop,created_at) VALUES(?,?,?,?)",
                           (symbol, old_stop, new_stop, now()))
                 c.execute("DELETE FROM stop_updates WHERE id <= (SELECT id FROM stop_updates ORDER BY id DESC LIMIT 1 OFFSET ?)", (max_stop_updates,))
 
-    def update_position_stops(self, symbol, stop_loss=None, target=None):
+    def update_position_stops(self, symbol, stop_loss=None, target=None, sleeve=None, product_type=None):
         """Update stop_loss and/or target for any position (e.g. F&O or Swing)."""
+        where = "WHERE symbol=?"
+        params = [symbol]
+        if sleeve:
+            where = "WHERE symbol=? AND sleeve=?"
+            params = [symbol, sleeve]
+        elif product_type:
+            where = "WHERE symbol=? AND UPPER(product_type)=?"
+            params = [symbol, str(product_type).upper()]
         with self.conn() as c:
             if stop_loss is not None and target is not None:
-                c.execute("UPDATE positions SET stop_loss=?, target=? WHERE symbol=?", (float(stop_loss), float(target), symbol))
+                c.execute(f"UPDATE positions SET stop_loss=?, target=? {where}", (float(stop_loss), float(target), *params))
             elif stop_loss is not None:
-                c.execute("UPDATE positions SET stop_loss=? WHERE symbol=?", (float(stop_loss), symbol))
+                c.execute(f"UPDATE positions SET stop_loss=? {where}", (float(stop_loss), *params))
             elif target is not None:
-                c.execute("UPDATE positions SET target=? WHERE symbol=?", (float(target), symbol))
+                c.execute(f"UPDATE positions SET target=? {where}", (float(target), *params))
 
     def realized_pnl_today(self):
-        # BUG-047: Use IST date for daily boundaries
+        # BUG-047: Use IST date (+330 minutes from UTC) for daily P&L boundary
         day = now_ist_date()
         with self.conn() as c:
-            row=c.execute(
-                "SELECT COALESCE(SUM(pnl),0) AS pnl FROM trades WHERE substr(created_at,1,10)=?",
-                (day,)).fetchone()
+            row = c.execute(
+                """SELECT COALESCE(SUM(pnl),0) AS pnl FROM trades
+                   WHERE date(datetime(substr(created_at, 1, 19), '+330 minutes'))=?""",
+                (day,),
+            ).fetchone()
             return float(row["pnl"] if row else 0.0)
 
     def day_start_equity(self, current_equity):
-        # BUG-047: Use IST date for daily boundaries
         day = now_ist_date()
         with self.conn() as c:
-            c.execute("""CREATE TABLE IF NOT EXISTS daily_state(
-                         day TEXT PRIMARY KEY, start_equity REAL NOT NULL)""")
+            if not getattr(self, "_daily_state_ready", False):
+                c.execute("""CREATE TABLE IF NOT EXISTS daily_state(
+                             day TEXT PRIMARY KEY, start_equity REAL NOT NULL)""")
+                self._daily_state_ready = True
             row=c.execute("SELECT start_equity FROM daily_state WHERE day=?",(day,)).fetchone()
             if row: return float(row["start_equity"])
             c.execute("INSERT INTO daily_state(day,start_equity) VALUES(?,?)",(day,float(current_equity)))
@@ -259,10 +304,10 @@ class DB:
         confidence = float(p.get("confidence", 0.0) or 0.0)
         opened_at = p.get("opened_at", now())
         sector = p.get("sector", "Unknown")
-        atr = float(p.get("atr", 0.0) or 0.0)
-        target_step = float(p.get("target_step", 0.0) or 0.0)
+        atr = float(p["atr"]) if p.get("atr") is not None else None
+        target_step = float(p["target_step"]) if p.get("target_step") is not None else None
         product_type = p.get("product_type", "INTRADAY")
-        days_held = int(p.get("days_held", 0) or 0)
+        days_held = int(p["days_held"]) if p.get("days_held") is not None else None
         strike_price = float(p.get("strike_price", 0.0) or 0.0)
         option_type = p.get("option_type", "")
         expiry_date = p.get("expiry_date", "")
@@ -272,26 +317,36 @@ class DB:
             row = c.execute("SELECT * FROM positions WHERE sleeve=? AND symbol=?", (sleeve, symbol)).fetchone()
             if row:
                 old = dict(row)
-                old_qty = int(old["qty"])
-                old_entry = float(old["entry_price"])
-                old_cost = float(old.get("entry_cost", 0.0) or 0.0)
-                tot_qty = old_qty + qty
-                w_entry = ((old_qty * old_entry) + (qty * entry_price)) / tot_qty if tot_qty > 0 else entry_price
-                cum_cost = old_cost + entry_cost
-                c.execute("""UPDATE positions SET qty=?, entry_price=?, current_price=?, entry_cost=?,
-                                                  stop_loss=COALESCE(?, stop_loss), target=COALESCE(?, target),
-                                                  atr=COALESCE(?, atr), target_step=COALESCE(?, target_step),
-                                                  days_held=COALESCE(?, days_held)
-                             WHERE sleeve=? AND symbol=?""",
-                          (tot_qty, w_entry, current_price, cum_cost, stop_loss, target, atr, target_step, days_held, sleeve, symbol))
+                old_side = str(old.get("side", "LONG")).upper()
+                new_side = str(p.get("side", old_side)).upper()
+                if old_side == new_side:
+                    old_qty = int(old["qty"])
+                    old_entry = float(old["entry_price"])
+                    old_cost = float(old.get("entry_cost", 0.0) or 0.0)
+                    tot_qty = old_qty + qty
+                    w_entry = ((old_qty * old_entry) + (qty * entry_price)) / tot_qty if tot_qty > 0 else entry_price
+                    cum_cost = old_cost + entry_cost
+                    c.execute("""UPDATE positions SET qty=?, entry_price=?, current_price=?, entry_cost=?,
+                                                      stop_loss=COALESCE(?, stop_loss), target=COALESCE(?, target),
+                                                      atr=COALESCE(?, atr), target_step=COALESCE(?, target_step),
+                                                      days_held=COALESCE(?, days_held)
+                                 WHERE sleeve=? AND symbol=?""",
+                              (tot_qty, w_entry, current_price, cum_cost, stop_loss, target, atr, target_step, days_held, sleeve, symbol))
+                else:
+                    c.execute("""UPDATE positions SET side=?, qty=?, entry_price=?, current_price=?, entry_cost=?,
+                                                      stop_loss=?, target=?, strategy=?, confidence=?, opened_at=?,
+                                                      atr=?, target_step=?, days_held=?
+                                 WHERE sleeve=? AND symbol=?""",
+                              (new_side, qty, entry_price, current_price, entry_cost, stop_loss, target, strategy, confidence,
+                               opened_at, atr or 0.0, target_step or 0.0, days_held or 0, sleeve, symbol))
             else:
                 c.execute("""INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                                     strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
                                                     product_type, days_held, strike_price, option_type, expiry_date, legs_info)
                              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                           (sleeve, symbol, p["side"], qty, entry_price, current_price, stop_loss, target,
-                           strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
-                           product_type, days_held, strike_price, option_type, expiry_date, legs_info))
+                           strategy, confidence, opened_at, sector, atr or 0.0, entry_cost, target_step or 0.0,
+                           product_type, days_held or 0, strike_price, option_type, expiry_date, legs_info))
 
     def positions_by_sleeve(self, sleeve="core"):
         with self.conn() as c:
@@ -315,6 +370,20 @@ class DB:
 
     def update_account(self,cash,peak):
         with self.conn() as c:c.execute("UPDATE account SET cash=?,peak_value=?,updated_at=? WHERE id=1",(cash,peak,now()))
+
+    def update_peak_only(self, peak):
+        """Update peak_value atomically without overwriting concurrent cash deltas."""
+        with self.conn() as c:
+            c.execute("UPDATE account SET peak_value=?, updated_at=? WHERE id=1", (float(peak), now()))
+
+    def cancel_all_pending_orders(self, reason="Kill switch purge"):
+        """Cancel all pending AMOs/orders on emergency flatten."""
+        with self.conn() as c:
+            cur = c.execute(
+                "UPDATE orders SET status='CANCELLED', rejection_reason=? WHERE status='PENDING'",
+                (str(reason),),
+            )
+            return int(cur.rowcount or 0)
 
     def set_market(self,regime,sentiment,nifty,data_ok):
         self._data_ok = bool(data_ok)
@@ -345,15 +414,19 @@ class DB:
 
     def set_setting(self, key, value):
         with self.conn() as c:
-            c.execute("""CREATE TABLE IF NOT EXISTS system_settings(
-                         key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+            if not getattr(self, "_settings_ready", False):
+                c.execute("""CREATE TABLE IF NOT EXISTS system_settings(
+                             key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+                self._settings_ready = True
             c.execute("""INSERT INTO system_settings(key, value) VALUES(?,?)
                          ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (str(key), str(value)))
 
     def get_setting(self, key, default="true"):
         with self.conn() as c:
-            c.execute("""CREATE TABLE IF NOT EXISTS system_settings(
-                         key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+            if not getattr(self, "_settings_ready", False):
+                c.execute("""CREATE TABLE IF NOT EXISTS system_settings(
+                             key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+                self._settings_ready = True
             row = c.execute("SELECT value FROM system_settings WHERE key=?", (str(key),)).fetchone()
             return str(row["value"]) if row else str(default)
 
@@ -432,14 +505,14 @@ class DB:
             if product_type:
                 query = """
                     SELECT * FROM trades 
-                    WHERE date(datetime(created_at, '+330 minutes')) = ?
+                    WHERE date(datetime(substr(created_at, 1, 19), '+330 minutes')) = ?
                       AND UPPER(product_type) = ?
                     ORDER BY id DESC LIMIT ?
                 """
                 return [dict(r) for r in c.execute(query, (today_ist, product_type.upper(), limit))]
             query = """
                 SELECT * FROM trades 
-                WHERE date(datetime(created_at, '+330 minutes')) = ?
+                WHERE date(datetime(substr(created_at, 1, 19), '+330 minutes')) = ?
                 ORDER BY id DESC LIMIT ?
             """
             return [dict(r) for r in c.execute(query, (today_ist, limit))]

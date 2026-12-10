@@ -44,7 +44,7 @@ class IntradayDeskRunner:
 
         # 2. Check market hours and entry window (09:30 - 14:45 IST)
         enforce_hours = self.cfg.get("execution", {}).get("enforce_market_hours", True)
-        allow_midday = bool(self.cfg.get("hyper_aggressive", True))
+        allow_midday = bool(self.cfg.get("desks", {}).get("intraday", {}).get("allow_midday", True))
         if enforce_hours and (not market_open(now) or not self.timing.can_enter(now, allow_midday=allow_midday)):
             self.db.log("INFO", f"[Intraday Desk] Outside intraday entry window. Monitoring only.")
             return
@@ -145,7 +145,8 @@ class IntradayDeskRunner:
                     slot_alloc = (starting * intra_alloc_pct * 0.90) / float(max_intra_positions)
                     max_trade_cap = min(cash * 0.88, slot_alloc)
                 else:
-                    max_trade_cap = (starting * intra_alloc_pct) / float(max_intra_positions)
+                    slot_alloc = (starting * intra_alloc_pct) / float(max_intra_positions)
+                    max_trade_cap = min(cash * 0.90, slot_alloc)
 
                 qty = int(max_trade_cap / price)
                 # Institutional Affordability: For small capital (<= 15k), allow 1 share of high-conviction leader stocks up to desk allocation

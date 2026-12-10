@@ -10,7 +10,7 @@
             <div class="section-sub">Portfolio-level circuit breakers, drawdowns, learning engine weights, and market news intelligence</div>
         </div>
         <div style="display:flex; gap:8px;">
-            <span class="pill pill-rose">Daily Loss Limit: -2.0%</span>
+            <span id="risk-daily-loss-pill" class="pill pill-rose">Daily Loss Limit: -2.0%</span>
             <span class="pill pill-amber">Drawdown Ladder: Tier 1 (10%) / Tier 2 (20%)</span>
         </div>
     </div>
@@ -130,38 +130,7 @@
                     </tr>
                 </thead>
                 <tbody id="learning-weights-tbody">
-                    <tr>
-                        <td><strong>Opening Range Breakout (ORB)</strong></td>
-                        <td><span class="pill pill-amber">Intraday MIS</span></td>
-                        <td>Volatile / Trending Open</td>
-                        <td class="font-mono">62.5%</td>
-                        <td class="font-mono text-up">1.85</td>
-                        <td><span class="pill pill-emerald">1.15x</span></td>
-                    </tr>
-                    <tr>
-                        <td><strong>VWAP Pullback</strong></td>
-                        <td><span class="pill pill-amber">Intraday MIS</span></td>
-                        <td>Intraday Trending</td>
-                        <td class="font-mono">58.0%</td>
-                        <td class="font-mono text-up">1.60</td>
-                        <td><span class="pill pill-emerald">1.05x</span></td>
-                    </tr>
-                    <tr>
-                        <td><strong>Swing Pullback (EMA 20/50)</strong></td>
-                        <td><span class="pill pill-emerald">Swing CNC</span></td>
-                        <td>Bullish Trend / Healthy Dip</td>
-                        <td class="font-mono">64.2%</td>
-                        <td class="font-mono text-up">2.10</td>
-                        <td><span class="pill pill-emerald">1.20x</span></td>
-                    </tr>
-                    <tr>
-                        <td><strong>Defined-Risk Spreads & Condors</strong></td>
-                        <td><span class="pill pill-cyan">F&O Desk</span></td>
-                        <td>Range-Bound / High IV</td>
-                        <td class="font-mono">74.0%</td>
-                        <td class="font-mono text-up">2.45</td>
-                        <td><span class="pill pill-emerald">1.25x</span></td>
-                    </tr>
+                    <tr><td colspan="6" style="text-align:center; color:var(--text-muted);">Loading live strategy statistics from execution ledger...</td></tr>
                 </tbody>
             </table>
         </div>

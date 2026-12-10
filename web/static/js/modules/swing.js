@@ -20,7 +20,7 @@ function updateSwingTab(data) {
         swingCosts += Number(pos.entry_cost || 0);
     });
 
-    const allTrades = data.trades || [];
+    const allTrades = data.trades_swing || data.trades || [];
     const swingTrades = allTrades.filter(t => String(t.product_type || '').toUpperCase() === 'SWING');
 
     let closedSwingPnl = 0;
@@ -87,8 +87,8 @@ function renderSwingPositions(positions) {
             <div class="position-card" style="border-left: 3px solid var(--emerald);" data-symbol="${escapeAttr(pos.symbol)}" data-product="SWING" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
-                        <div class="position-symbol">${pos.symbol}</div>
-                        <div class="position-strategy">${pos.strategy || 'Swing Pullback'}</div>
+                        <div class="position-symbol">${escapeHtml(pos.symbol)}</div>
+                        <div class="position-strategy">${escapeHtml(pos.strategy || 'Swing Pullback')}</div>
                     </div>
                     <div style="text-align:right;">
                         <span class="pill pill-emerald">CNC Delivery</span>
@@ -99,12 +99,12 @@ function renderSwingPositions(positions) {
                     </div>
                 </div>
                 <div class="position-meta-grid">
-                    <div class="meta-row"><span>Quantity:</span> <span class="meta-val">${pos.qty}</span></div>
+                    <div class="meta-row"><span>Quantity:</span> <span class="meta-val">${escapeHtml(pos.qty)}</span></div>
                     <div class="meta-row"><span>Entry Price:</span> <span class="meta-val">${formatINR(pos.entry_price)}</span></div>
                     <div class="meta-row"><span>Live Price:</span> <span class="meta-val font-mono">${formatINR(curPx)}</span></div>
                     <div class="meta-row"><span>Trailing Stop:</span> <span class="meta-val text-down">${formatINR(pos.stop_loss)}</span></div>
                     <div class="meta-row"><span>Target Tier:</span> <span class="meta-val text-up">${formatINR(pos.target)}</span></div>
-                    <div class="meta-row"><span>Opened:</span> <span class="meta-val">${pos.opened_at ? pos.opened_at.slice(0, 10) : 'Active'}</span></div>
+                    <div class="meta-row"><span>Opened:</span> <span class="meta-val">${escapeHtml(pos.opened_at ? String(pos.opened_at).slice(0, 10) : 'Active')}</span></div>
                 </div>
                 <div class="pos-card-hint">Click for entry time &amp; full details →</div>
             </div>`;
@@ -122,14 +122,14 @@ function renderScannerRadar(candidates) {
 
     tbody.innerHTML = candidates.map(c => `
         <tr>
-            <td class="font-mono"><strong>${c.symbol}</strong></td>
-            <td><span class="pill pill-cyan">${c.sector || 'NSE EQ'}</span></td>
-            <td class="font-mono">${formatINR(c.price)}</td>
-            <td class="font-mono">${c.turnover_cr ? '₹' + c.turnover_cr.toFixed(1) + ' Cr' : '> ₹2 Cr'}</td>
-            <td class="font-mono">${c.rsi ? c.rsi.toFixed(1) : '--'}</td>
-            <td><span class="pill pill-emerald">${c.trend || 'Bullish'}</span></td>
-            <td><span class="pill pill-amber">${c.strategy || 'Pullback'}</span></td>
-            <td><span class="pill pill-indigo">${c.status || 'READY'}</span></td>
+            <td class="font-mono"><strong>${escapeHtml(c.symbol)}</strong></td>
+            <td><span class="pill pill-cyan">${escapeHtml(c.sector || 'NSE EQ')}</span></td>
+            <td class="font-mono">${c.price && Number(c.price) > 0 ? formatINR(c.price) : '--'}</td>
+            <td class="font-mono">${c.turnover_cr ? '₹' + Number(c.turnover_cr).toFixed(1) + ' Cr' : '--'}</td>
+            <td class="font-mono">${c.rsi ? Number(c.rsi).toFixed(1) : '--'}</td>
+            <td><span class="pill pill-emerald">${escapeHtml(c.trend || 'Bullish')}</span></td>
+            <td><span class="pill pill-amber">${escapeHtml(c.strategy || 'Pullback')}</span></td>
+            <td><span class="pill pill-indigo">${escapeHtml(c.status || 'READY')}</span></td>
         </tr>
     `).join('');
 }
@@ -148,20 +148,20 @@ function renderSwingTrades(trades) {
         const pnlClass = pnl >= 0 ? 'text-up' : 'text-down';
         const pnlPrefix = pnl >= 0 ? '+' : '';
         const pnlPct = Number(t.pnl_pct || 0);
-        const openStr = t.opened_at ? t.opened_at.slice(0, 10) : '--';
-        const closeStr = t.created_at ? t.created_at.slice(0, 10) : '--';
+        const openStr = t.entry_date || (t.opened_at ? String(t.opened_at).slice(0, 10) : '--');
+        const closeStr = t.exit_date || (t.created_at ? String(t.created_at).slice(0, 10) : '--');
 
         return `
             <tr>
-                <td class="font-mono">${openStr}</td>
-                <td class="font-mono">${closeStr}</td>
-                <td class="font-mono"><strong>${t.symbol}</strong></td>
-                <td class="font-mono">${t.qty}</td>
+                <td class="font-mono">${escapeHtml(openStr)}</td>
+                <td class="font-mono">${escapeHtml(closeStr)}</td>
+                <td class="font-mono"><strong>${escapeHtml(t.symbol)}</strong></td>
+                <td class="font-mono">${escapeHtml(t.qty)}</td>
                 <td class="font-mono">${formatINR(t.entry_price)}</td>
                 <td class="font-mono">${formatINR(t.exit_price)}</td>
                 <td class="font-mono ${pnlClass}">${pnlPrefix}${formatINR(pnl)}</td>
                 <td class="font-mono ${pnlClass}">${pnlPrefix}${pnlPct.toFixed(2)}%</td>
-                <td style="color:var(--text-muted); font-size:11px;">${t.exit_reason || 'Target hit'}</td>
+                <td style="color:var(--text-muted); font-size:11px;">${escapeHtml(t.exit_reason || 'Target hit')}</td>
             </tr>`;
     }).join('');
 }

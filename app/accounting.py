@@ -25,8 +25,18 @@ def portfolio_metrics(account, positions, short_margin_pct=0.25):
     cash = float(account.get("cash", 0) or 0)
     long_value = sum(float(p["qty"]) * float(p["current_price"]) for p in positions if str(p.get("side", "")).upper() in ("LONG", "BUY"))
     short_notional = sum(float(p["qty"]) * float(p["current_price"]) for p in positions if str(p.get("side", "")).upper() in ("SHORT", "SELL"))
-    short_unrealized = sum((float(p["entry_price"]) - float(p["current_price"])) * float(p["qty"])
-                         for p in positions if str(p.get("side", "")).upper() in ("SHORT", "SELL"))
+    def _spread_unrealized(p):
+        gross = (float(p["entry_price"]) - float(p["current_price"])) * float(p["qty"])
+        if str(p.get("product_type", "")).upper() == "FNO" and not is_long_option_position(p):
+            ec = p.get("entry_cost")
+            if ec is not None and float(ec) > 0:
+                return max(-float(ec), gross)
+        return gross
+
+    short_unrealized = sum(
+        _spread_unrealized(p)
+        for p in positions if str(p.get("side", "")).upper() in ("SHORT", "SELL")
+    )
     long_unrealized = sum((float(p["current_price"]) - float(p["entry_price"])) * float(p["qty"])
                         for p in positions if str(p.get("side", "")).upper() in ("LONG", "BUY"))
     # Exclude FNO spreads (already deducted in full via margin_required -> entry_cost) from stock short margin reserve
@@ -38,9 +48,10 @@ def portfolio_metrics(account, positions, short_margin_pct=0.25):
     # For FNO credit spreads/condors, max_loss margin was deducted directly from cash on open.
     # For FNO directional LONG option buys / debit spreads, current market value is already included in long_value.
     fno_margin = sum(
-        float(p.get("entry_cost") or 2500.0)
+        (float(p["entry_cost"]) if p.get("entry_cost") is not None else 2500.0)
         for p in positions
         if str(p.get("product_type", "")).upper() == "FNO"
+        and str(p.get("side", "SELL")).upper() not in ("LONG", "BUY")
         and not is_long_option_position(p)
     )
     equity = cash + long_value + short_unrealized + fno_margin

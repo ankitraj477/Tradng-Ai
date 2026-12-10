@@ -268,11 +268,6 @@ class TradingEngine:
             existing_exec = dict(self.cfg.get("execution", {}))
             if new_cfg is None:
                 new_cfg = load_config()
-                # Preserve active runtime overrides for desks and execution parameters
-                if existing_desks:
-                    new_cfg.setdefault("desks", {}).update(existing_desks)
-                if existing_exec:
-                    new_cfg.setdefault("execution", {}).update(existing_exec)
             else:
                 new_cfg = dict(new_cfg)
             new_cfg["live_data"] = live or new_cfg.get("live_data", False)
@@ -285,6 +280,8 @@ class TradingEngine:
                 self.pm.cfg = self.cfg
             if hasattr(self, "exec") and self.exec:
                 self.exec.cfg = self.cfg
+                from .costs import CostModel
+                self.exec._cost_model = CostModel(self.cfg)
             if hasattr(self, "positions") and self.positions:
                 self.positions.cfg = self.cfg
             if hasattr(self, "intraday_desk") and self.intraday_desk:
@@ -325,8 +322,8 @@ class TradingEngine:
             if starting >= 50000.0:
                 return 3
             target = float(acc.get("target_capital", 50000.0) or 50000.0)
-            cash = float(acc.get("cash", starting) or starting)
-            equity = cash + sum(float(p.get("current_price", p.get("entry_price", 0)) or 0) * float(p.get("qty", 1) or 1) for p in self.db.positions())
+            short_margin_pct = float((cfg.get("execution") or {}).get("short_margin_pct", 0.25))
+            equity = float(portfolio_metrics(acc, self.db.positions(), short_margin_pct)["equity"])
             t2 = starting + (target - starting) * 0.25
             t3 = starting + (target - starting) * 0.625
             if equity < t2:
@@ -751,31 +748,50 @@ class TradingEngine:
             return
 
         # --------------------------------------------------
+        # PORTFOLIO RISK GATE BEFORE ANY DESK EXECUTION
+        # --------------------------------------------------
+        allowed, why = self.risk.trading_allowed()
+
+        # --------------------------------------------------
         # UNIFIED MULTI-DESK RUNNERS (INTRADAY & SWING)
-        # Always execute top liquid scans independently of 500-symbol batch download
+        # Always manage existing positions; only open new entries when allowed by RiskManager.
         # --------------------------------------------------
         desks_cfg = self.cfg.get("desks", {})
         if desks_cfg.get("enabled", False):
             tier = self.get_capital_tier()
             if desks_cfg.get("intraday", False) and hasattr(self, "intraday_desk") and self.intraday_desk:
                 try:
-                    self.intraday_desk.run_cycle()
+                    if allowed:
+                        self.intraday_desk.run_cycle()
+                    elif hasattr(self.intraday_desk, "position_manager") and self.intraday_desk.position_manager:
+                        self.intraday_desk.position_manager.manage(dt=now_ist() if self.cfg.get("live_data") else None)
                 except Exception as exc:
                     self.db.log("ERROR", f"Intraday desk cycle: {exc!r}")
 
             if desks_cfg.get("swing", False) and hasattr(self, "swing_desk") and self.swing_desk:
-                if tier >= 2:
+                if tier >= 2 and allowed:
                     try:
                         self.swing_desk.run_cycle()
                     except Exception as exc:
                         self.db.log("ERROR", f"Swing desk cycle: {exc!r}")
                 else:
-                    # In Tier 1 (< ₹3k), manage existing swing positions if any, but pause new entries
                     try:
                         if hasattr(self.swing_desk, "position_manager") and self.swing_desk.position_manager:
                             self.swing_desk.position_manager.manage()
                     except Exception as exc:
                         self.db.log("ERROR", f"Swing desk position manage: {exc!r}")
+
+            if desks_cfg.get("fno", False) and hasattr(self, "fno_desk") and self.fno_desk:
+                fno_positions = [p for p in self.db.positions() if str(p.get("product_type", "")).upper() == "FNO"]
+                if tier >= 3 or len(fno_positions) > 0:
+                    try:
+                        if allowed:
+                            self.fno_desk.run_cycle()
+                        elif hasattr(self.fno_desk, "position_manager") and self.fno_desk.position_manager:
+                            with self.fno_desk._lock:
+                                self.fno_desk.position_manager.manage()
+                    except Exception as exc:
+                        self.db.log("ERROR", f"F&O desk cycle: {exc!r}")
 
         # --------------------------------------------------
         # SESSION TIMING & EOD SQUARE-OFF
@@ -790,6 +806,7 @@ class TradingEngine:
                     f"EOD SQUARE-OFF ACTIVE: Time is {current_ist.strftime('%H:%M:%S')} IST; square-off enforced.",
                 )
                 self.snapshot()
+                self.db.set_last_cycle()
                 return
 
             is_hyper = bool(self.cfg.get("hyper_aggressive", False) or self.cfg.get("execution", {}).get("hyper_aggressive", False))
@@ -801,15 +818,8 @@ class TradingEngine:
                     f"SESSION TIMING GATE: Entry blocked during phase {phase} ({current_ist.strftime('%H:%M:%S')} IST).",
                 )
                 self.snapshot()
+                self.db.set_last_cycle()
                 return
-
-        # --------------------------------------------------
-        # RISK GATE
-        # --------------------------------------------------
-
-        allowed, why = (
-            self.risk.trading_allowed()
-        )
 
         # Existing positions are always handled separately.
         self.positions.manage(now_ist() if self.cfg.get("live_data") else None)
@@ -822,7 +832,15 @@ class TradingEngine:
             )
 
             self.snapshot()
+            self.db.set_last_cycle()
 
+            return
+
+        # Skip redundant 500-symbol legacy equity scan when Intraday Desk is active or has 0% allocation
+        alloc_now = self.db.get_capital_allocation()
+        if desks_cfg.get("enabled", False) and (desks_cfg.get("intraday", False) or float(alloc_now.get("intraday", 0.0)) <= 0.0):
+            self.snapshot()
+            self.db.set_last_cycle()
             return
 
         # --------------------------------------------------
@@ -1002,19 +1020,6 @@ class TradingEngine:
 
         self.positions.manage()
 
-        # F&O fast protection trigger
-        desks_cfg = self.cfg.get("desks", {})
-        if desks_cfg.get("enabled", False) and desks_cfg.get("fno", False):
-            # Tier 1 & 2: Skip F&O scans unless existing F&O positions need risk management
-            tier = self.get_capital_tier()
-            fno_positions = [p for p in self.db.positions() if str(p.get("product_type", "")).upper() == "FNO"]
-            if tier >= 3 or len(fno_positions) > 0:
-                if hasattr(self, "fno_desk") and self.fno_desk:
-                    try:
-                        self.fno_desk.run_cycle()
-                    except Exception as exc:
-                        self.db.log("ERROR", f"F&O desk cycle: {exc!r}")
-
         # --------------------------------------------------
         # ACCOUNT SNAPSHOT
         # --------------------------------------------------
@@ -1054,10 +1059,7 @@ class TradingEngine:
         else:
             peak = max(current_peak, metrics["equity"])
 
-        self.db.update_account(
-            account["cash"],
-            peak,
-        )
+        self.db.update_peak_only(peak)
 
         self.db.add_equity(
             metrics["equity"],
@@ -1197,7 +1199,8 @@ class TradingEngine:
                                 if desks_cfg.get("swing", False):
                                     self.swing_desk.position_manager.manage()
                                 if desks_cfg.get("fno", False):
-                                    self.fno_desk.position_manager.manage()
+                                    with self.fno_desk._lock:
+                                        self.fno_desk.position_manager.manage()
 
                 except Exception as exc:
                     self.db.count_exception("protection")

@@ -109,6 +109,8 @@ class FNOExecution:
             acc = dict(row) if row else {"cash": 0.0, "initial_capital": 0.0}
             short_margin_pct = float(self.cfg.get("execution", {}).get("short_margin_pct", 0.25))
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
+            if any(p.get("symbol") == symbol and str(p.get("product_type", "")).upper() == "FNO" for p in open_pos):
+                return False
             reserved = sum(
                 float(x['entry_price']) * float(x['qty']) * short_margin_pct
                 for x in open_pos
@@ -122,9 +124,7 @@ class FNOExecution:
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
                                          product_type, strike_price, option_type, expiry_date, legs_info)
-                   VALUES('core',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(sleeve, symbol) DO UPDATE SET
-                   current_price=excluded.current_price""",
+                   VALUES('fno',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "SELL", qty, entry_credit, entry_credit,
                     sl, tp,
@@ -156,7 +156,7 @@ class FNOExecution:
 
         self.db.log(
             "INFO",
-            f"FNO OPEN {proposal['strategy']} {symbol} x{qty} (Credit Collected: ₹{entry_credit:.2f}/sh, Margin: ₹{margin_req:.2f})"
+            f"FNO OPEN {proposal.get('strategy', 'Iron Condor')} {symbol} x{qty} (Credit Collected: ₹{entry_credit:.2f}/sh, Margin: ₹{margin_req:.2f})"
         )
         return True
 
@@ -231,9 +231,7 @@ class FNOExecution:
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
                                          product_type, strike_price, option_type, expiry_date, legs_info)
-                   VALUES('core',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(sleeve, symbol) DO UPDATE SET
-                   current_price=excluded.current_price""",
+                   VALUES('fno',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "LONG", qty, entry_premium, entry_premium,
                     sl, tp,
@@ -348,7 +346,8 @@ class FNOExecution:
                     p.get("strike_price", 0.0), p.get("option_type", ""), p.get("expiry_date", "")
                 )
             )
-            c.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
+            pos_sleeve = p.get("sleeve") or "core"
+            c.execute("DELETE FROM positions WHERE symbol=? AND sleeve=?", (symbol, pos_sleeve))
             c.execute("UPDATE account SET cash=cash+?, updated_at=? WHERE id=1",
                       (max(0.0, capital_released), now_utc.isoformat()))
 

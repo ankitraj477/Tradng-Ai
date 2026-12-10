@@ -64,10 +64,11 @@ class IndexSRCalculator:
             except Exception:
                 pass
 
-        # 2. Anchor session baseline if provider does not have index history
-        reanchor = bool(spot_price and close and abs(spot_price - close) / close > 0.015)
-        if not high or not low or not close or high <= low or reanchor:
-            if cache_key in self._anchored_bars and not reanchor:
+        # 2. Synthesize anchor box when real history bars are missing OR >15% off live spot scale
+        if spot_price and spot_price > 0 and close and abs(close - spot_price) / spot_price > 0.15:
+            high = low = close = None
+        if not high or not low or not close or high <= low:
+            if cache_key in self._anchored_bars:
                 high, low, close = self._anchored_bars[cache_key]
             else:
                 base_spot = spot_price

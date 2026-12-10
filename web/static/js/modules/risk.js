@@ -22,14 +22,53 @@ function updateRiskTab(data) {
 
     // 2. Circuit Breaker Status
     const circuitEl = document.getElementById('val-circuit-status');
-    const halted = data.auto_trading === false || data.halted === true;
+    const halted = data.halted === true;
+    const paused = data.auto_trading === false;
     if (circuitEl) {
         if (halted) {
-            circuitEl.textContent = "CIRCUIT HALT ACTIVE";
+            circuitEl.textContent = "KILL SWITCH TRIPPED";
             circuitEl.className = "stat-val text-down";
+        } else if (paused) {
+            circuitEl.textContent = "AUTO TRADING PAUSED";
+            circuitEl.className = "stat-val text-amber";
         } else {
             circuitEl.textContent = "NORMAL ACTIVE";
             circuitEl.className = "stat-val text-up";
+        }
+    }
+
+    const dailyLossPill = document.getElementById('risk-daily-loss-pill');
+    if (dailyLossPill && data.config && data.config.daily_loss_limit_pct !== undefined) {
+        const dl = Math.abs(Number(data.config.daily_loss_limit_pct)).toFixed(1);
+        dailyLossPill.textContent = `Daily Loss Limit: -${dl}%`;
+    }
+
+    // 2b. Live Strategy Learning Table
+    const learnBody = document.getElementById('learning-weights-tbody');
+    if (learnBody && Array.isArray(data.learning_strategies)) {
+        if (data.learning_strategies.length === 0) {
+            learnBody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted);">No strategy metrics available yet.</td></tr>`;
+        } else {
+            learnBody.innerHTML = data.learning_strategies.map(s => {
+                const deskCls = String(s.desk || '').includes('F&O') ? 'pill-cyan'
+                    : (String(s.desk || '').includes('Swing') ? 'pill-emerald' : 'pill-amber');
+                const wrText = s.win_rate !== null && s.win_rate !== undefined
+                    ? `${Number(s.win_rate).toFixed(1)}% (${s.trades || 0})`
+                    : `-- (${s.trades || 0} trades)`;
+                const pfText = s.profit_factor !== null && s.profit_factor !== undefined
+                    ? Number(s.profit_factor).toFixed(2)
+                    : '--';
+                const multVal = Number(s.multiplier !== undefined ? s.multiplier : 1.0);
+                return `
+                    <tr>
+                        <td><strong>${escapeHtml(s.name)}</strong></td>
+                        <td><span class="pill ${deskCls}">${escapeHtml(s.desk)}</span></td>
+                        <td>${escapeHtml(s.regime)}</td>
+                        <td class="font-mono">${escapeHtml(wrText)}</td>
+                        <td class="font-mono ${s.profit_factor >= 1 ? 'text-up' : ''}">${escapeHtml(pfText)}</td>
+                        <td><span class="pill ${multVal >= 1 ? 'pill-emerald' : 'pill-amber'}">${multVal.toFixed(2)}x</span></td>
+                    </tr>`;
+            }).join('');
         }
     }
 

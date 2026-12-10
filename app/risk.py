@@ -92,7 +92,8 @@ class RiskManager:
         else:
             effective_max = int(max_positions) if max_positions is not None else 5
 
-        if not is_fno and len(positions) >= effective_max:
+        equity_positions = [x for x in positions if str(x.get("product_type", "")).upper() != "FNO"]
+        if not is_fno and len(equity_positions) >= effective_max:
             return "REJECT"
 
         if not is_fno:
@@ -103,7 +104,7 @@ class RiskManager:
                 max_heat_pct=max_heat,
                 max_sector_pct=max_sec
             )
-            ok_heat, _ = heat_limiter.check(equity, positions, p, qty)
+            ok_heat, _ = heat_limiter.check(equity, equity_positions, p, qty)
             if not ok_heat:
                 return "REJECT"
 
@@ -159,7 +160,7 @@ class RiskManager:
 
         current_exposure = sum(
             float(x["qty"]) * float(x.get("current_price", x["entry_price"]))
-            for x in positions
+            for x in equity_positions
         )
 
         new_exposure = (
@@ -175,7 +176,7 @@ class RiskManager:
         if sector and sector != "Unknown":
             sector_exposure = sum(
                 float(x["qty"]) * float(x.get("current_price", x["entry_price"]))
-                for x in positions
+                for x in equity_positions
                 if x.get("sector") == sector
             )
 

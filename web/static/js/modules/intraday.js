@@ -15,15 +15,18 @@ function updateIntradayTab(data) {
 
     intradayPositions.forEach(pos => {
         intraPnl += Number(pos.pnl || 0);
-        intraMargin += Number(pos.entry_cost || 0);
+        const mktVal = Number(pos.market_value || (Number(pos.entry_price || 0) * Number(pos.qty || 0)));
+        intraMargin += mktVal * 0.20;  // Approximate 5x MIS margin
     });
 
-    // Also add today's closed intraday trades to intraday PnL
-    const allTrades = data.trades || [];
+    // Today's realized intraday P&L for daily KPI; full intraday trades for journal
+    const allTrades = data.trades_intraday || data.trades || [];
     const intraTrades = allTrades.filter(t => String(t.product_type || 'INTRADAY').toUpperCase() === 'INTRADAY');
+    const todayBase = data.trades_today || intraTrades;
+    const todayIntraTrades = todayBase.filter(t => String(t.product_type || 'INTRADAY').toUpperCase() === 'INTRADAY');
 
     let closedIntraPnl = 0;
-    intraTrades.forEach(t => {
+    todayIntraTrades.forEach(t => {
         closedIntraPnl += Number(t.pnl || 0);
     });
 
@@ -63,19 +66,20 @@ function updateSquareOffCountdown() {
     const badge = document.getElementById('intraday-clock-badge');
     if (!label) return;
 
-    // Target is today at 15:15:00 IST
+    // Target is today at 15:10:00 IST (matches IntradayTimingManager cutoff)
     const now = new Date();
     // UTC offset for IST is +5.5 hours
     const istOffset = 5.5 * 60 * 60 * 1000;
     const istNow = new Date(now.getTime() + (now.getTimezoneOffset() * 60000) + istOffset);
 
     const target = new Date(istNow);
-    target.setHours(15, 15, 0, 0);
+    target.setHours(15, 10, 0, 0);
 
     const diffMs = target - istNow;
+    const isMarketClosed = lastStateData && lastStateData.market_open === false;
 
-    if (diffMs <= 0) {
-        label.textContent = "SQUARED OFF";
+    if (isMarketClosed || diffMs <= 0) {
+        label.textContent = isMarketClosed ? "MARKET CLOSED" : "SQUARED OFF";
         label.style.color = "var(--text-faint)";
         if (badge) {
             badge.textContent = "SESSION CLOSED";
@@ -118,8 +122,8 @@ function renderIntradayPositions(positions) {
             <div class="position-card" style="border-left: 3px solid var(--amber);" data-symbol="${escapeAttr(pos.symbol)}" data-product="INTRADAY" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
-                        <div class="position-symbol">${pos.symbol}</div>
-                        <div class="position-strategy">${pos.strategy || 'ORB / VWAP Breakout'}</div>
+                        <div class="position-symbol">${escapeHtml(pos.symbol)}</div>
+                        <div class="position-strategy">${escapeHtml(pos.strategy || 'ORB / VWAP Breakout')}</div>
                     </div>
                     <div style="text-align:right;">
                         <span class="pill pill-amber">MIS 5x</span>
@@ -129,8 +133,8 @@ function renderIntradayPositions(positions) {
                     </div>
                 </div>
                 <div class="position-meta-grid">
-                    <div class="meta-row"><span>Action:</span> <span class="meta-val">${pos.side || 'LONG'}</span></div>
-                    <div class="meta-row"><span>Quantity:</span> <span class="meta-val">${pos.qty}</span></div>
+                    <div class="meta-row"><span>Action:</span> <span class="meta-val">${escapeHtml(pos.side || 'LONG')}</span></div>
+                    <div class="meta-row"><span>Quantity:</span> <span class="meta-val">${escapeHtml(pos.qty)}</span></div>
                     <div class="meta-row"><span>Entry:</span> <span class="meta-val">${formatINR(pos.entry_price)}</span></div>
                     <div class="meta-row"><span>Market:</span> <span class="meta-val font-mono">${formatINR(pos.current_price || pos.entry_price)}</span></div>
                     <div class="meta-row"><span>Stop Loss:</span> <span class="meta-val text-down">${formatINR(pos.stop_loss)}</span></div>
@@ -154,20 +158,21 @@ function renderIntradayTrades(trades) {
         const pnl = Number(t.pnl || 0);
         const pnlClass = pnl >= 0 ? 'text-up' : 'text-down';
         const pnlPrefix = pnl >= 0 ? '+' : '';
-        const timeStr = t.created_at ? t.created_at.slice(11, 19) : '--:--:--';
+        const timeStr = t.exit_time || (t.created_at ? String(t.created_at).slice(11, 19) : '--:--:--');
         const pnlPct = Number(t.pnl_pct || 0);
+        const actionStr = String(t.action || 'SELL').toUpperCase();
 
         return `
             <tr>
-                <td class="font-mono">${timeStr}</td>
-                <td class="font-mono"><strong>${t.symbol}</strong></td>
-                <td><span class="pill ${t.action === 'BUY' ? 'pill-cyan' : 'pill-rose'}">${t.action}</span></td>
-                <td class="font-mono">${t.qty}</td>
+                <td class="font-mono">${escapeHtml(timeStr)}</td>
+                <td class="font-mono"><strong>${escapeHtml(t.symbol)}</strong></td>
+                <td><span class="pill ${actionStr === 'BUY' ? 'pill-cyan' : 'pill-rose'}">${escapeHtml(actionStr)}</span></td>
+                <td class="font-mono">${escapeHtml(t.qty)}</td>
                 <td class="font-mono">${formatINR(t.entry_price)}</td>
                 <td class="font-mono">${formatINR(t.exit_price)}</td>
                 <td class="font-mono ${pnlClass}">${pnlPrefix}${formatINR(pnl)}</td>
                 <td class="font-mono ${pnlClass}">${pnlPrefix}${pnlPct.toFixed(2)}%</td>
-                <td style="color:var(--text-muted); font-size:11px;">${t.exit_reason || 'MIS Close'}</td>
+                <td style="color:var(--text-muted); font-size:11px;">${escapeHtml(t.exit_reason || 'MIS Close')}</td>
             </tr>`;
     }).join('');
 }

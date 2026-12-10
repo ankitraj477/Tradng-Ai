@@ -60,35 +60,48 @@ def is_year_covered(year: int) -> bool:
     return any(k.startswith(str(year)) for k in HOLIDAYS)
 
 
+_WARNED_CALENDAR_YEARS = set()
+
+
+def _to_ist(dt):
+    if dt is None:
+        return now_ist()
+    if getattr(dt, "tzinfo", None) is not None:
+        return dt.astimezone(IST)
+    return dt
+
+
 def validate_calendar_coverage(dt=None) -> bool:
     """BUG-028: Validates that the current calendar year is covered by config/market_holidays.json."""
-    dt = dt or now_ist()
+    dt = _to_ist(dt)
     yr = dt.year if hasattr(dt, "year") else dt.date().year
     if not is_year_covered(yr):
-        logger.warning("Market holiday calendar does not have entries for year %d. Update config/market_holidays.json", yr)
+        if yr not in _WARNED_CALENDAR_YEARS:
+            _WARNED_CALENDAR_YEARS.add(yr)
+            logger.warning("Market holiday calendar does not have entries for year %d. Update config/market_holidays.json", yr)
         return False
     return True
 
 
 def holiday_name(dt=None):
-    dt = dt or now_ist()
+    dt = _to_ist(dt)
     validate_calendar_coverage(dt)
     d = dt.date() if hasattr(dt, "date") else dt
     return HOLIDAYS.get(d.isoformat())
 
 
 def market_open(dt=None):
-    dt=dt or now_ist()
+    dt = _to_ist(dt)
     return dt.weekday()<5 and holiday_name(dt) is None and OPEN <= dt.time() <= CLOSE
 
 
 def premarket(dt=None):
-    dt=dt or now_ist()
+    dt = _to_ist(dt)
     return dt.weekday()<5 and holiday_name(dt) is None and PREOPEN <= dt.time() < OPEN
 
 
 def market_phase(dt=None):
-    dt=dt or now_ist()
+    dt = _to_ist(dt)
     if dt.weekday()>=5: return "WEEKEND"
     if holiday_name(dt): return "HOLIDAY"
     if dt.time()<PREOPEN: return "CLOSED"

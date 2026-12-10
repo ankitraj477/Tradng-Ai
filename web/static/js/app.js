@@ -109,11 +109,14 @@ async function fetchState(forceFull = false) {
             lastStateData = {
                 ...(lastStateData || {}),
                 ...data,
+                orders: data.orders !== undefined ? data.orders : (lastStateData ? lastStateData.orders : []),
                 trades: data.trades || (lastStateData ? lastStateData.trades : []),
+                trades_today: data.trades_today || (lastStateData ? lastStateData.trades_today : []),
                 trades_intraday: data.trades_intraday || (lastStateData ? lastStateData.trades_intraday : []),
                 trades_swing: data.trades_swing || (lastStateData ? lastStateData.trades_swing : []),
                 trades_fno: data.trades_fno || (lastStateData ? lastStateData.trades_fno : []),
                 equity_curve: data.equity_curve || (lastStateData ? lastStateData.equity_curve : []),
+                learning_strategies: data.learning_strategies || (lastStateData ? lastStateData.learning_strategies : []),
                 news: data.news || (lastStateData ? lastStateData.news : []),
             };
         }
@@ -273,7 +276,12 @@ async function toggleAutoTrading() {
             fetchState();
             return;
         }
-        const result = await res.json();
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            alert('Toggle failed: ' + (result.error || `HTTP ${res.status}`));
+            fetchState();
+            return;
+        }
         const finalState = result.auto_trading !== undefined ? result.auto_trading : targetState;
         if (btn) {
             btn.className = 'auto-trade-btn ' + (finalState ? 'active' : '');
@@ -318,7 +326,11 @@ async function executeKillSwitch() {
             alert('Authentication Required: Invalid or missing token.');
             return;
         }
-        const result = await res.json();
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            alert('Kill switch failed: ' + (result.error || `HTTP ${res.status}`));
+            return;
+        }
         closeKillSwitchModal();
         alert(`Emergency Flatten Complete: ${result.closed_count || 0} positions closed.`);
         fetchState();
@@ -339,6 +351,10 @@ function escapeAttr(val) {
         .replace(/'/g, '&#39;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+function escapeHtml(val) {
+    return escapeAttr(val);
 }
 
 function formatHoldingDuration(mins, daysHeld) {
@@ -375,7 +391,13 @@ function renderPositionDetailModal(symbol, productType) {
         String(p.symbol) === String(symbol) &&
         (!productType || String(p.product_type || '').toUpperCase() === String(productType).toUpperCase())
     ) || positions.find(p => String(p.symbol) === String(symbol));
-    if (!pos) return;
+    if (!pos) {
+        const symEl = document.getElementById('pos-detail-symbol');
+        const stratEl = document.getElementById('pos-detail-strategy');
+        if (symEl) symEl.textContent = symbol || '--';
+        if (stratEl) stratEl.textContent = 'Closed / No longer active in portfolio';
+        return;
+    }
 
     const ptype = String(pos.product_type || 'INTRADAY').toUpperCase();
     const side = String(pos.side || 'LONG').toUpperCase();
@@ -422,6 +444,11 @@ function renderPositionDetailModal(symbol, productType) {
 
     document.getElementById('pos-detail-entry').textContent = formatINR(entryPx);
     document.getElementById('pos-detail-current').textContent = formatINR(currPx);
+    const entryLbl = document.getElementById('pos-detail-entry-label');
+    const currLbl = document.getElementById('pos-detail-current-label');
+    const isMultiLeg = ptype === 'FNO' && Array.isArray(pos.legs) && pos.legs.length > 1;
+    if (entryLbl) entryLbl.textContent = isMultiLeg ? 'Net Spread Entry' : 'Bought / Entry Price';
+    if (currLbl) currLbl.textContent = isMultiLeg ? 'Net Spread Live Value' : 'Current Market Price';
     document.getElementById('pos-detail-target').textContent = targetPx > 0 ? formatINR(targetPx) : 'Dynamic / Trail';
     document.getElementById('pos-detail-sl').textContent = slPx > 0 ? formatINR(slPx) : '--';
     document.getElementById('pos-detail-qty').textContent = String(pos.qty || 0);
@@ -487,10 +514,14 @@ function renderPositionDetailModal(symbol, productType) {
 
 function updateClock() {
     const clockEl = document.getElementById('clock');
-    if (!clockEl) return;
-    const now = new Date();
-    const istOffset = 5.5 * 60 * 60 * 1000;
-    const istNow = new Date(now.getTime() + (now.getTimezoneOffset() * 60000) + istOffset);
-    clockEl.textContent = istNow.toTimeString().slice(0, 8) + ' IST';
+    if (clockEl) {
+        const now = new Date();
+        const istOffset = 5.5 * 60 * 60 * 1000;
+        const istNow = new Date(now.getTime() + (now.getTimezoneOffset() * 60000) + istOffset);
+        clockEl.textContent = istNow.toTimeString().slice(0, 8) + ' IST';
+    }
+    if (typeof updateSquareOffCountdown === 'function') {
+        updateSquareOffCountdown();
+    }
 }
 

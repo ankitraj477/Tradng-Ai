@@ -12,10 +12,9 @@ def is_authorized() -> bool:
     Respects dashboard.fail_closed configuration.
     """
     cfg = current_app.config.get("CFG", {})
-    token_cfg = (
-        cfg.get("dashboard", {}).get("token")
-        or os.environ.get("TRADING_AI_DASHBOARD_TOKEN", "")
-    ).strip()
+    env_token = os.environ.get("TRADING_AI_DASHBOARD_TOKEN", "").strip()
+    cfg_token = str(cfg.get("dashboard", {}).get("token") or "").strip()
+    token_cfg = env_token or cfg_token
 
     fail_closed = cfg.get("dashboard", {}).get("fail_closed", False)
     if not token_cfg:
@@ -33,5 +32,8 @@ def is_authorized() -> bool:
     if not token:
         return False
 
-    return hmac.compare_digest(token, token_cfg)
+    return hmac.compare_digest(
+        str(token).encode("utf-8", errors="ignore"),
+        token_cfg.encode("utf-8", errors="ignore"),
+    )
 

@@ -101,7 +101,13 @@ class SwingExecution:
 
             short_margin_pct = float(self.cfg.get("execution", {}).get("short_margin_pct", 0.25))
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
-            reserved = sum(float(x['entry_price']) * float(x['qty']) * short_margin_pct for x in open_pos if x['side'] == 'SHORT')
+            if any(x["symbol"] == symbol and str(x.get("product_type", "")).upper() == "SWING" for x in open_pos):
+                return False
+            reserved = sum(
+                float(x['entry_price']) * float(x['qty']) * short_margin_pct
+                for x in open_pos
+                if x['side'] == 'SHORT' and str(x.get('product_type', '')).upper() != 'FNO'
+            )
             avail = max(0.0, float(acc['cash']) - reserved)
             if total_req > avail:
                 return False
@@ -109,12 +115,10 @@ class SwingExecution:
             target_step = abs(float(proposal["target"]) - price) if proposal.get("target") else 0.0
 
             c.execute(
-                """INSERT INTO positions(symbol, side, qty, entry_price, current_price, stop_loss, target,
+                """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
                                          product_type, days_held)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(sleeve, symbol) DO UPDATE SET
-                   qty=qty+excluded.qty, current_price=excluded.current_price""",
+                   VALUES('swing',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "LONG", qty, price, price, proposal.get("stop_loss"), proposal.get("target"),
                     proposal.get("strategy", "Swing Pullback"), proposal.get("confidence", 80),
@@ -180,7 +184,8 @@ class SwingExecution:
                     reason, "APPROVED", datetime.now(timezone.utc).isoformat(), "SWING", days_held
                 )
             )
-            c.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
+            pos_sleeve = p.get("sleeve") or "core"
+            c.execute("DELETE FROM positions WHERE symbol=? AND sleeve=?", (symbol, pos_sleeve))
             c.execute("UPDATE account SET cash=cash+?, updated_at=? WHERE id=1",
                       (notional - exit_cost, datetime.now(timezone.utc).isoformat()))
 

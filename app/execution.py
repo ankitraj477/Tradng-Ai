@@ -49,17 +49,24 @@ class PaperExecution:
                 c.execute("INSERT OR IGNORE INTO account VALUES(1, 100000.0, 100000.0, 200000.0, 100000.0, ?)", (now_str,))
                 row = c.execute("SELECT * FROM account WHERE id=1").fetchone()
             a = dict(row)
+            prod_type = str(p.get('product_type', 'INTRADAY')).upper()
+            sleeve_name = 'swing' if prod_type == 'SWING' else ('fno' if prod_type == 'FNO' else 'intraday')
             margin_pct = self.cfg.get('execution', {}).get('short_margin_pct', 0.25)
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
-            reserved = sum(float(x['entry_price']) * float(x['qty']) * margin_pct for x in open_pos if x['side'] == 'SHORT')
+            if any(x['symbol'] == p['symbol'] and str(x.get('product_type', 'INTRADAY')).upper() == prod_type for x in open_pos):
+                return False
+            reserved = sum(
+                float(x['entry_price']) * float(x['qty']) * margin_pct
+                for x in open_pos
+                if x['side'] == 'SHORT' and str(x.get('product_type', '')).upper() != 'FNO'
+            )
             avail = max(0.0, float(a['cash']) - reserved)
             if value + cost > avail:
                 return False
             target_step = abs(float(tp) - fill) if tp is not None else 0.0
-            prod_type = str(p.get('product_type', 'INTRADAY'))
-            c.execute("""INSERT INTO positions(symbol,side,qty,entry_price,current_price,stop_loss,target,strategy,confidence,opened_at,sector,atr,entry_cost,target_step,product_type)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-                p['symbol'], 'LONG', qty, fill, fill, sl, tp, p['strategy'], p['confidence'],
+            c.execute("""INSERT INTO positions(sleeve,symbol,side,qty,entry_price,current_price,stop_loss,target,strategy,confidence,opened_at,sector,atr,entry_cost,target_step,product_type)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                sleeve_name, p['symbol'], 'LONG', qty, fill, fill, sl, tp, p['strategy'], p['confidence'],
                 datetime.now(timezone.utc).isoformat(), p.get('sector', 'Unknown'), p.get('atr'), cost, target_step, prod_type
             ))
             c.execute("UPDATE account SET cash=cash-?,updated_at=? WHERE id=1", (value + cost, datetime.now(timezone.utc).isoformat()))
@@ -105,16 +112,23 @@ class PaperExecution:
                 c.execute("INSERT OR IGNORE INTO account VALUES(1, 100000.0, 100000.0, 200000.0, 100000.0, ?)", (now_str,))
                 row = c.execute("SELECT * FROM account WHERE id=1").fetchone()
             a = dict(row)
+            prod_type = str(p.get('product_type', 'INTRADAY')).upper()
+            sleeve_name = 'swing' if prod_type == 'SWING' else ('fno' if prod_type == 'FNO' else 'intraday')
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
-            reserved = sum(float(x['entry_price']) * float(x['qty']) * margin_pct for x in open_pos if x['side'] == 'SHORT')
+            if any(x['symbol'] == p['symbol'] and str(x.get('product_type', 'INTRADAY')).upper() == prod_type for x in open_pos):
+                return False
+            reserved = sum(
+                float(x['entry_price']) * float(x['qty']) * margin_pct
+                for x in open_pos
+                if x['side'] == 'SHORT' and str(x.get('product_type', '')).upper() != 'FNO'
+            )
             avail = max(0.0, float(a['cash']) - reserved)
             if margin + entry_cost > avail:
                 return False
             target_step = abs(fill - float(tp)) if tp is not None else 0.0
-            prod_type = str(p.get('product_type', 'INTRADAY'))
-            c.execute("""INSERT INTO positions(symbol,side,qty,entry_price,current_price,stop_loss,target,strategy,confidence,opened_at,sector,atr,entry_cost,target_step,product_type)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
-                p['symbol'], 'SHORT', qty, fill, fill, sl, tp, p['strategy'], p['confidence'],
+            c.execute("""INSERT INTO positions(sleeve,symbol,side,qty,entry_price,current_price,stop_loss,target,strategy,confidence,opened_at,sector,atr,entry_cost,target_step,product_type)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                sleeve_name, p['symbol'], 'SHORT', qty, fill, fill, sl, tp, p['strategy'], p['confidence'],
                 datetime.now(timezone.utc).isoformat(), p.get('sector', 'Unknown'), p.get('atr'), entry_cost, target_step, prod_type
             ))
             # Only actual entry costs leave cash; margin is tracked via position.
@@ -132,7 +146,7 @@ class PaperExecution:
             for q in quotes:
                 c.execute("UPDATE positions SET current_price=? WHERE symbol=?", (round_to_tick(q['price']), q['symbol']))
 
-    def close(self, symbol, price, reason, regime, force: bool = False):
+    def close(self, symbol, price, reason, regime, force: bool = False, sleeve=None, product_type=None):
         from .market_hours import market_open
         enforce_hours = (
             self.cfg.get("execution", {}).get("enforce_market_hours", False)
@@ -144,10 +158,16 @@ class PaperExecution:
             return False
 
         with self.db.conn() as c:
-            row = c.execute("SELECT * FROM positions WHERE symbol=?", (symbol,)).fetchone()
+            if sleeve:
+                row = c.execute("SELECT * FROM positions WHERE symbol=? AND sleeve=?", (symbol, sleeve)).fetchone()
+            elif product_type:
+                row = c.execute("SELECT * FROM positions WHERE symbol=? AND UPPER(product_type)=?", (symbol, str(product_type).upper())).fetchone()
+            else:
+                row = c.execute("SELECT * FROM positions WHERE symbol=?", (symbol,)).fetchone()
             if not row:
                 return False
             p = dict(row)
+            pos_sleeve = p.get("sleeve") or "core"
             side = p['side']
             fill = self._slip(price, 'SELL' if side == 'LONG' else 'BUY')
             notional = abs(fill * p['qty'])
@@ -164,8 +184,14 @@ class PaperExecution:
             seg = 'DELIVERY' if prod_type in ('SWING', 'DELIVERY', 'CNC') else 'INTRADAY'
             exit_cost = self.cost(notional, 'SELL' if side == 'LONG' else 'BUY', seg)
             pnl = gross - exit_cost - entry_cost
-            opened = datetime.fromisoformat(p['opened_at'])
-            holding = (datetime.now(timezone.utc) - opened).total_seconds()
+            opened_raw = str(p.get('opened_at') or '').replace('Z', '+00:00')
+            try:
+                opened = datetime.fromisoformat(opened_raw) if opened_raw else datetime.now(timezone.utc)
+                if opened.tzinfo is None:
+                    opened = opened.replace(tzinfo=timezone.utc)
+            except Exception:
+                opened = datetime.now(timezone.utc)
+            holding = max(0.0, (datetime.now(timezone.utc) - opened).total_seconds())
             pnl_pct = pnl / entry_cap * 100 if entry_cap else 0
             c.execute("""INSERT INTO trades(symbol,action,side,entry_price,exit_price,qty,capital,stop_loss,target,holding_seconds,pnl,pnl_pct,strategy,confidence,regime,entry_reason,exit_reason,risk_decision,created_at,product_type)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
@@ -173,7 +199,7 @@ class PaperExecution:
                 entry_cap, p['stop_loss'], p['target'], holding, pnl, pnl_pct, p['strategy'],
                 p['confidence'], regime, 'AI proposal', reason, 'APPROVED', datetime.now(timezone.utc).isoformat(), prod_type
             ))
-            c.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
+            c.execute("DELETE FROM positions WHERE symbol=? AND sleeve=?", (symbol, pos_sleeve))
             # BUG-027: Delta update for cash — all within single transaction
             c.execute("UPDATE account SET cash=cash+?,updated_at=? WHERE id=1", (released - exit_cost, datetime.now(timezone.utc).isoformat()))
 

@@ -61,9 +61,9 @@ class IntradayPositionManager:
                 if price is None:
                     price = float(p.get("current_price") or p["entry_price"])
 
-                self.execution.close(p["symbol"], price, "Catch-up close (missed EOD)", "", force=True)
-                closed += 1
-                self.db.log("WARN", f"[Intraday] CATCH-UP CLOSE: {p['symbol']} closed at {price:.2f}")
+                if self.execution.close(p["symbol"], price, "Catch-up close (missed EOD)", "", force=True):
+                    closed += 1
+                    self.db.log("WARN", f"[Intraday] CATCH-UP CLOSE: {p['symbol']} closed at {price:.2f}")
             except Exception as e:
                 self.db.log("ERROR", f"[Intraday] Catch-up close failed for {p['symbol']}: {e!r}")
         return closed
@@ -92,6 +92,23 @@ class IntradayPositionManager:
                 pass
 
         return True
+
+    def _confirm_extreme_tick(self, symbol: str, price: float, entry: float, side: str) -> bool:
+        """Confirm >25% move against recent intraday bars before treating as a corrupt quote."""
+        if not hasattr(self.provider, "history"):
+            return False
+        try:
+            df = self.provider.history(symbol, period="2d", interval="5m")
+            if df is not None and not df.empty and "Close" in df.columns:
+                last_close = float(df["Close"].iloc[-1])
+                if abs(price - last_close) / max(last_close, 1e-6) <= 0.15:
+                    if side == "LONG" and last_close <= entry * 0.78:
+                        return True
+                    if side == "SHORT" and last_close >= entry * 1.22:
+                        return True
+        except Exception:
+            pass
+        return False
 
     def _sync_bracket_stop(self, symbol, new_stop):
         """Synchronizes dynamic trailing or breakeven stop loss changes to BracketOrderManager."""
@@ -149,8 +166,8 @@ class IntradayPositionManager:
 
                 # Enforce 15:10 IST EOD auto square-off
                 if is_eod:
-                    self.execution.close(p["symbol"], price, "EOD square-off", "")
-                    closed += 1
+                    if self.execution.close(p["symbol"], price, "EOD square-off", ""):
+                        closed += 1
                     continue
 
                 p["current_price"] = price
@@ -159,7 +176,13 @@ class IntradayPositionManager:
                 age = 0
                 if p.get("opened_at"):
                     try:
-                        age = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(str(p["opened_at"]).replace("Z", "+00:00"))).total_seconds() / 60)
+                        opened_dt = datetime.fromisoformat(str(p["opened_at"]).replace("Z", "+00:00"))
+                        ref_now = check_dt if check_dt is not None else datetime.now(timezone.utc)
+                        if opened_dt.tzinfo is None:
+                            opened_dt = opened_dt.replace(tzinfo=timezone.utc)
+                        if ref_now.tzinfo is None:
+                            ref_now = ref_now.replace(tzinfo=timezone.utc)
+                        age = max(0, (ref_now - opened_dt).total_seconds() / 60)
                     except Exception:
                         pass
 
@@ -171,8 +194,8 @@ class IntradayPositionManager:
                     target_step = abs(target - entry)
 
                 if p["side"] == "LONG":
-                    # Sanity circuit breaker: Reject impossible single-tick crashes > 25% (NSE circuit band limit is max 20%)
-                    if price <= entry * 0.75:
+                    # Sanity circuit breaker: Reject single-tick glitches > 25% unless intraday bars confirm
+                    if price <= 0 or (price <= entry * 0.75 and not self._confirm_extreme_tick(p["symbol"], price, entry, "LONG")):
                         self.db.log("WARN", f"[Intraday] ANOMALY PRICE TICK REJECTED: {p['symbol']} ticked at {price:.2f} (Entry: {entry:.2f}). Rejecting corrupt tick.")
                         continue
 
@@ -184,12 +207,12 @@ class IntradayPositionManager:
                             exit_reason = "Breakeven cost-cover"
                         else:
                             exit_reason = "Stop loss"
-                        self.execution.close(p["symbol"], price, exit_reason, "")
-                        closed += 1
+                        if self.execution.close(p["symbol"], price, exit_reason, ""):
+                            closed += 1
                         continue
                     if age >= max_minutes:
-                        self.execution.close(p["symbol"], price, "Time exit", "")
-                        closed += 1
+                        if self.execution.close(p["symbol"], price, "Time exit", ""):
+                            closed += 1
                         continue
 
                     # Dynamic target expansion or standard target exit
@@ -205,7 +228,7 @@ class IntradayPositionManager:
                             while target is not None and price >= target and expansions < 10:
                                 new_stop = max(stop if stop is not None else 0.0, round(target - buffer, 2))
                                 new_target = round(target + step, 2)
-                                self.db.update_stop_and_target(p["symbol"], new_stop, new_target)
+                                self.db.update_stop_and_target(p["symbol"], new_stop, new_target, product_type="INTRADAY")
                                 self._sync_bracket_stop(p["symbol"], new_stop)
                                 self.db.log(
                                     "INFO",
@@ -216,8 +239,8 @@ class IntradayPositionManager:
                                 target = new_target
                                 expansions += 1
                         else:
-                            self.execution.close(p["symbol"], price, "Target reached", "")
-                            closed += 1
+                            if self.execution.close(p["symbol"], price, "Target reached", ""):
+                                closed += 1
                             continue
 
                     # Breakeven lock when price reaches >= 60% of target or gain >= +2.2%
@@ -228,7 +251,7 @@ class IntradayPositionManager:
                             be_stop = round(entry * 1.012, 2)
                             new_stop = max(stop if stop is not None else 0.0, be_stop)
                             if stop is None or new_stop > stop:
-                                self.db.update_stop(p["symbol"], new_stop)
+                                self.db.update_stop(p["symbol"], new_stop, product_type="INTRADAY")
                                 self._sync_bracket_stop(p["symbol"], new_stop)
                                 self.db.log("INFO", f"[Intraday] BREAKEVEN LOCK: {p['symbol']} at {price:.2f}. SL moved to {new_stop:.2f}")
                                 stop = new_stop
@@ -240,12 +263,12 @@ class IntradayPositionManager:
                             trail_dist = max(mult * atr, entry * 0.015)
                             new_stop = max(stop, round(price - trail_dist, 2))
                             if new_stop > stop:
-                                self.db.update_stop(p["symbol"], new_stop)
+                                self.db.update_stop(p["symbol"], new_stop, product_type="INTRADAY")
                                 self._sync_bracket_stop(p["symbol"], new_stop)
                                 stop = new_stop
                 else:
-                    # Sanity circuit breaker: Reject impossible single-tick surges > 25% (NSE circuit band limit is max 20%)
-                    if price >= entry * 1.25:
+                    # Sanity circuit breaker: Reject single-tick glitches > 25% unless intraday bars confirm
+                    if price <= 0 or (price >= entry * 1.25 and not self._confirm_extreme_tick(p["symbol"], price, entry, "SHORT")):
                         self.db.log("WARN", f"[Intraday] ANOMALY PRICE TICK REJECTED: {p['symbol']} ticked at {price:.2f} (Entry: {entry:.2f}). Rejecting corrupt tick.")
                         continue
 
@@ -257,12 +280,12 @@ class IntradayPositionManager:
                             exit_reason = "Breakeven cost-cover"
                         else:
                             exit_reason = "Short stop loss"
-                        self.execution.close(p["symbol"], price, exit_reason, "")
-                        closed += 1
+                        if self.execution.close(p["symbol"], price, exit_reason, ""):
+                            closed += 1
                         continue
                     if age >= max_minutes:
-                        self.execution.close(p["symbol"], price, "Time exit", "")
-                        closed += 1
+                        if self.execution.close(p["symbol"], price, "Time exit", ""):
+                            closed += 1
                         continue
 
                     # Dynamic target expansion or standard target exit
@@ -278,7 +301,7 @@ class IntradayPositionManager:
                             while target is not None and price <= target and expansions < 10:
                                 new_stop = min(stop if stop is not None else float("inf"), round(target + buffer, 2))
                                 new_target = max(0.01, round(target - step, 2))
-                                self.db.update_stop_and_target(p["symbol"], new_stop, new_target)
+                                self.db.update_stop_and_target(p["symbol"], new_stop, new_target, product_type="INTRADAY")
                                 self._sync_bracket_stop(p["symbol"], new_stop)
                                 self.db.log(
                                     "INFO",
@@ -289,8 +312,8 @@ class IntradayPositionManager:
                                 target = new_target
                                 expansions += 1
                         else:
-                            self.execution.close(p["symbol"], price, "Short target reached", "")
-                            closed += 1
+                            if self.execution.close(p["symbol"], price, "Short target reached", ""):
+                                closed += 1
                             continue
 
                     # Breakeven lock when price reaches >= 60% of target or gain >= +2.2%

@@ -12,6 +12,7 @@
     --border-subtle: rgba(255, 255, 255, 0.04);
     --border-hover: rgba(56, 189, 248, 0.3);
     --text-main: #f8fafc;
+    --text-primary: #f8fafc;
     --text-muted: #94a3b8;
     --text-faint: #475569;
     
@@ -60,6 +61,12 @@ body {
 }
 
 /* Typography Utilities */
+.header-clock {
+    font-size: 11px;
+    color: var(--text-muted);
+    display: block;
+}
+
 .text-up { color: var(--emerald) !important; }
 .text-down { color: var(--rose) !important; }
 .text-cyan { color: var(--cyan) !important; }

@@ -16,6 +16,111 @@ from .auth import is_authorized
 overview_bp = Blueprint("overview", __name__)
 
 
+def _get_fno_chain(provider):
+    """Return a cached IndexChainManager instance per Flask app + provider pair."""
+    from ..fno.index_chain import IndexChainManager
+    cached = current_app.config.get("_FNO_CHAIN_CACHE")
+    prov_id = id(provider) if provider is not None else None
+    if cached and cached.get("prov_id") == prov_id and cached.get("chain") is not None:
+        return cached["chain"]
+    chain = IndexChainManager(provider)
+    current_app.config["_FNO_CHAIN_CACHE"] = {"prov_id": prov_id, "chain": chain}
+    return chain
+
+
+def _format_news_items(recent_news_raw):
+    """Enrich archived news records consistently for /api/state and /api/news."""
+    enriched = []
+    now_ts = datetime.now(timezone.utc)
+    for n in recent_news_raw:
+        pub_iso = n.get("published_at", "")
+        time_ago_str = "Recently"
+        ist_pub_str = ""
+        if pub_iso:
+            try:
+                dt_val = datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))
+                if dt_val.tzinfo is None:
+                    dt_val = dt_val.replace(tzinfo=timezone.utc)
+                ist_val = dt_val.astimezone(IST)
+                ist_pub_str = ist_val.strftime("%I:%M %p IST")
+                secs = max(0, (now_ts - dt_val).total_seconds())
+                if secs < 60:
+                    time_ago_str = "Just now"
+                elif secs < 3600:
+                    time_ago_str = f"{int(secs // 60)}m ago"
+                elif secs < 86400:
+                    time_ago_str = f"{int(secs // 3600)}h ago"
+                else:
+                    time_ago_str = f"{int(secs // 86400)}d ago"
+            except Exception:
+                pass
+
+        sent = str(n.get("sentiment", "NEUTRAL")).upper()
+        mat = str(n.get("materiality", "UNKNOWN")).upper()
+        if sent == "POSITIVE":
+            takeaway = "🟢 Growth catalyst / Positive earnings momentum"
+        elif sent == "NEGATIVE":
+            takeaway = "🔴 Risk factor flagged: AI Risk Guard blocks bad news stocks"
+        else:
+            takeaway = "⚪ Financial news & market intelligence update"
+
+        enriched.append({
+            "item_hash": n.get("item_hash"),
+            "source": n.get("source"),
+            "title": n.get("title"),
+            "url": n.get("url"),
+            "published_at": pub_iso,
+            "published_ist": ist_pub_str,
+            "time_ago": time_ago_str,
+            "sentiment": sent,
+            "materiality": mat,
+            "symbols": n.get("symbols", []),
+            "takeaway": takeaway,
+        })
+    return enriched
+
+
+def _compute_learning_strategies(db, learning):
+    """Aggregate real per-strategy win rate and profit factor from closed DB trades."""
+    defaults = [
+        ("Opening Range Breakout (ORB)", "Intraday MIS", "Volatile / Trending Open", "INTRADAY"),
+        ("VWAP Pullback", "Intraday MIS", "Intraday Trending", "INTRADAY"),
+        ("Stage-2 20 EMA Pullback", "Swing CNC", "Bullish Trend / Healthy Dip", "SWING"),
+        ("Defined-Risk Spreads & Condors", "F&O Desk", "Range-Bound / High IV", "FNO"),
+    ]
+    raw = db.trades(200) if hasattr(db, "trades") else []
+    rec = learning.recommendation() if learning else {}
+    rec_mult = float(rec.get("confidence_multiplier", 1.0) or 1.0)
+    rec_strat = str(rec.get("recommended_strategy", "") or "").lower()
+
+    out = []
+    for title, desk_label, regime_label, prod in defaults:
+        matched = [t for t in raw if str(t.get("product_type", "INTRADAY")).upper() == prod]
+        if prod == "INTRADAY":
+            key = "orb" if "orb" in title.lower() else "vwap"
+            specific = [t for t in matched if key in str(t.get("strategy", "")).lower()]
+            if specific:
+                matched = specific
+        wins = [float(t.get("pnl", 0) or 0) for t in matched if float(t.get("pnl", 0) or 0) > 0]
+        losses = [abs(float(t.get("pnl", 0) or 0)) for t in matched if float(t.get("pnl", 0) or 0) < 0]
+        count = len(matched)
+        win_rate = round((len(wins) / count) * 100.0, 1) if count > 0 else None
+        gross_win = sum(wins)
+        gross_loss = sum(losses)
+        pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (round(gross_win, 2) if gross_win > 0 else None)
+        mult = rec_mult if rec_strat and (rec_strat in title.lower() or rec_strat in prod.lower()) else 1.0
+        out.append({
+            "name": title,
+            "desk": desk_label,
+            "regime": regime_label,
+            "trades": count,
+            "win_rate": win_rate,
+            "profit_factor": pf,
+            "multiplier": round(mult, 2),
+        })
+    return out
+
+
 def _compute_fno_greeks(fno_positions, fno_chain):
     """Aggregate net Black-Scholes Greeks across live open F&O positions."""
     net_delta = 0.0
@@ -120,8 +225,8 @@ def _swing_live_candidates(db):
                     seen.add(sym)
                     out.append({
                         "symbol": sym,
-                        "sector": "NSE EQ",
-                        "price": 0.0,
+                        "sector": d.get("sector") or "NSE EQ",
+                        "price": None,
                         "strategy": strat,
                         "status": str(d.get("risk_decision") or "QUALIFIED"),
                         "trend": "Stage-2",
@@ -248,11 +353,14 @@ def state():
     metrics = portfolio_metrics(account, positions, short_margin)
     realized = db.realized_pnl_today() if hasattr(db, "realized_pnl_today") else db.total_realized_pnl()
     realized_all_time = db.total_realized_pnl()
-    pnl = metrics["equity"] - account["starting_capital"]
+    starting_cap = float(account.get("starting_capital") or 0.0)
+    target_cap = float(account.get("target_capital") or 0.0)
+    peak_val = float(account.get("peak_value") or 0.0)
+    pnl = metrics["equity"] - starting_cap
 
     drawdown = 0.0
-    if account["peak_value"]:
-        drawdown = ((account["peak_value"] - metrics["equity"]) / account["peak_value"]) * 100
+    if peak_val > 0:
+        drawdown = max(0.0, ((peak_val - metrics["equity"]) / peak_val) * 100.0)
 
     for position in positions:
         position["holding_minutes"] = _holding_minutes(position.get("opened_at"))
@@ -326,8 +434,7 @@ def state():
     trades_swing = [_enrich_trade(t) for t in trades_swing_raw]
     trades_fno = [_enrich_trade(t) for t in trades_fno_raw]
 
-    from ..fno.index_chain import IndexChainManager
-    fno_chain = IndexChainManager(provider)
+    fno_chain = _get_fno_chain(provider)
     fno_expiry = fno_chain.get_next_expiry()
     fno_pcr = fno_chain.estimate_pcr("NIFTY")
     fno_greeks = _compute_fno_greeks(positions_fno, fno_chain)
@@ -340,53 +447,7 @@ def state():
     # News Archive Intel
     recent_news_raw = [] if is_light else (news_archive.get_recent(limit=35) if news_archive else [])
     news_stats = news_archive.get_news_summary_today() if news_archive else {"total": 0, "positive": 0, "negative": 0, "neutral": 0}
-    enriched_news = []
-    now_ts = datetime.now(timezone.utc)
-    for n in recent_news_raw:
-        pub_iso = n.get("published_at", "")
-        time_ago_str = "Recently"
-        ist_pub_str = ""
-        if pub_iso:
-            try:
-                dt_val = datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))
-                ist_val = dt_val.astimezone(IST)
-                ist_pub_str = ist_val.strftime("%I:%M %p IST")
-                secs = max(0, (now_ts - dt_val).total_seconds())
-                if secs < 60:
-                    time_ago_str = "Just now"
-                elif secs < 3600:
-                    time_ago_str = f"{int(secs // 60)}m ago"
-                elif secs < 86400:
-                    time_ago_str = f"{int(secs // 3600)}h ago"
-                else:
-                    time_ago_str = f"{int(secs // 86400)}d ago"
-            except Exception:
-                pass
-
-        sent = str(n.get("sentiment", "NEUTRAL")).upper()
-        mat = str(n.get("materiality", "UNKNOWN")).upper()
-        symbols = n.get("symbols", [])
-
-        if sent == "POSITIVE":
-            takeaway = "🟢 Growth catalyst / Positive earnings momentum"
-        elif sent == "NEGATIVE":
-            takeaway = "🔴 Risk factor flagged: AI Risk Guard blocks bad news stocks"
-        else:
-            takeaway = "⚪ Financial news & market intelligence update"
-
-        enriched_news.append({
-            "item_hash": n.get("item_hash"),
-            "source": n.get("source"),
-            "title": n.get("title"),
-            "url": n.get("url"),
-            "published_at": pub_iso,
-            "published_ist": ist_pub_str,
-            "time_ago": time_ago_str,
-            "sentiment": sent,
-            "materiality": mat,
-            "symbols": symbols,
-            "takeaway": takeaway
-        })
+    enriched_news = _format_news_items(recent_news_raw)
 
     total_capital = round(float(metrics["equity"]), 2)
     allocated_capital = {
@@ -395,11 +456,27 @@ def state():
         "fno": round(total_capital * (float(alloc.get("fno", 0.0)) / 100.0), 2),
     }
 
+    ks = current_app.config.get("KILL_SWITCH")
+    halted_flag = bool(ks.is_tripped()[0]) if ks else False
+    risk_cfg = cfg.get("risk", {})
+    fno_cfg = cfg.get("fno", {})
+    swing_cfg = cfg.get("swing", {})
+    runtime_ui_cfg = {
+        "daily_target_pct": float((cfg.get("capital") or {}).get("daily_target_pct", 5.0 if cfg.get("hyper_aggressive") else 2.0)),
+        "daily_loss_limit_pct": float(risk_cfg.get("daily_loss_limit_pct", 2.0)),
+        "max_open_positions": int(risk_cfg.get("max_open_positions", (cfg.get("market") or {}).get("max_open_positions", 5))),
+        "swing_max_hold_days": int(swing_cfg.get("max_hold_days", swing_cfg.get("max_holding_days", 25))),
+        "fno_exit_dte": int(fno_cfg.get("spread_exit_dte", 1)),
+        "intraday_squareoff": "15:10 IST",
+    }
+
     payload = {
         "version": __version__,
         "paper_only": True,
         "light": is_light,
         "auto_trading": db.is_auto_trading_enabled(),
+        "halted": halted_flag,
+        "config": runtime_ui_cfg,
         "total_pnl": pnl,
         "margin_used": metrics["reserved_margin"],
         "margin_locked": metrics["reserved_margin"],
@@ -422,13 +499,13 @@ def state():
         "unrealized_pnl": round(metrics["long_unrealized"] + metrics["short_unrealized"], 2),
         "daily_pnl": round(realized + (metrics["long_unrealized"] + metrics["short_unrealized"]), 2),
         "pnl": pnl,
-        "return_pct": (pnl / account["starting_capital"] * 100),
-        "starting_capital": account["starting_capital"],
-        "target_capital": account["target_capital"],
-        "target": account["target_capital"],
-        "progress": (metrics["equity"] / account["target_capital"] * 100),
-        "peak": account["peak_value"],
-        "peak_equity": account["peak_value"],
+        "return_pct": (pnl / starting_cap * 100) if starting_cap > 0 else 0.0,
+        "starting_capital": starting_cap,
+        "target_capital": target_cap,
+        "target": target_cap,
+        "progress": (metrics["equity"] / target_cap * 100) if target_cap > 0 else 0.0,
+        "peak": peak_val,
+        "peak_equity": peak_val,
         "drawdown": drawdown,
         "max_drawdown_pct": drawdown,
         "capital_allocation": alloc,
@@ -440,19 +517,23 @@ def state():
         "candidates": live_candidates,
         "market": market,
         "learning": learning.recommendation() if learning else {"recommended_strategy": "Momentum", "confidence_multiplier": 1.0},
+        "learning_strategies": _compute_learning_strategies(db, learning) if not is_light else None,
         "market_phase": market_phase(),
         "fno_expiry": fno_expiry,
         "fno_pcr": fno_pcr,
         "fno_greeks": fno_greeks,
         "market_open": market_open(),
-        "orders": [] if is_light else db.orders(50),
         "pending_orders": pending_all,
         "orders_fno": orders_fno,
         "updated_at": now_ist().isoformat(),
         "news_stats": news_stats,
     }
+    if payload.get("learning_strategies") is None:
+        payload.pop("learning_strategies", None)
     if not is_light:
+        payload["orders"] = db.orders(50)
         payload["trades"] = trades
+        payload["trades_today"] = trades_today
         payload["trades_intraday"] = trades_intra
         payload["trades_swing"] = trades_swing
         payload["trades_fno"] = trades_fno
@@ -466,29 +547,7 @@ def get_news():
     news_archive = current_app.config.get("NEWS_ARCHIVE")
     recent_news_raw = news_archive.get_recent(limit=35) if news_archive else []
     news_stats = news_archive.get_news_summary_today() if news_archive else {"total": 0, "positive": 0, "negative": 0, "neutral": 0}
-    now_ts = datetime.now(timezone.utc)
-    enriched = []
-    for n in recent_news_raw:
-        pub_iso = n.get("published_at", "")
-        ist_pub_str = ""
-        if pub_iso:
-            try:
-                dt_val = datetime.fromisoformat(pub_iso.replace("Z", "+00:00"))
-                ist_pub_str = dt_val.astimezone(IST).strftime("%I:%M %p IST")
-            except Exception:
-                pass
-        enriched.append({
-            "item_hash": n.get("item_hash"),
-            "source": n.get("source"),
-            "title": n.get("title"),
-            "url": n.get("url"),
-            "published_at": pub_iso,
-            "published_ist": ist_pub_str,
-            "sentiment": str(n.get("sentiment", "NEUTRAL")).upper(),
-            "materiality": str(n.get("materiality", "UNKNOWN")).upper(),
-            "symbols": n.get("symbols", []),
-        })
-    return jsonify({"news": enriched, "news_stats": news_stats})
+    return jsonify({"news": _format_news_items(recent_news_raw), "news_stats": news_stats})
 
 
 @overview_bp.route("/api/orders", methods=["GET"])

@@ -31,7 +31,7 @@ class SwingPullbackStrategy(BaseDeskStrategy):
         if not self.provider:
             return None
         from .scanner import SwingScanner
-        scanner = SwingScanner(self.provider)
+        scanner = SwingScanner(self.provider, self.cfg)
         cand = scanner.scan_symbol(symbol)
         if cand:
             prop = self.propose(cand)
@@ -64,7 +64,7 @@ class SwingPullbackStrategy(BaseDeskStrategy):
                 candidate = ctx["candidate"]
             elif self.provider:
                 from .scanner import SwingScanner
-                scanner = SwingScanner(self.provider)
+                scanner = SwingScanner(self.provider, self.cfg)
                 candidate = scanner.scan_symbol(symbol)
             else:
                 daily_df = ctx.get("daily_df")

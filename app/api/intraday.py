@@ -59,11 +59,14 @@ def intraday_state():
     alloc = db.get_capital_allocation()
     intra_allocated_cap = round(total_capital * (float(alloc.get("intraday", 40.0)) / 100.0), 2)
     intra_unrealized = sum(p.get("pnl", 0.0) for p in intra_positions)
-    intra_realized = sum(t.get("pnl", 0.0) for t in enriched_trades if "pnl" in t)
+
+    today_raw = db.trades_today("INTRADAY", 100) if hasattr(db, "trades_today") else raw_trades
+    today_enriched = [_enrich_trade(t) for t in today_raw]
+    intra_realized = sum(float(t.get("pnl", 0.0) or 0.0) for t in today_enriched)
     intra_margin = sum(float(p.get("market_value", 0)) * 0.20 for p in intra_positions)  # 5x leverage approx
 
-    wins = [t for t in enriched_trades if t.get("pnl", 0) > 0]
-    win_rate = round((len(wins) / len(enriched_trades) * 100) if enriched_trades else 0.0, 1)
+    wins = [t for t in today_enriched if float(t.get("pnl", 0) or 0) > 0]
+    win_rate = round((len(wins) / len(today_enriched) * 100) if today_enriched else 0.0, 1)
 
     timing_mgr = IntradayTimingManager()
     is_open = market_open()

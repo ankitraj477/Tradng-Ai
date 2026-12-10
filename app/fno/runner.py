@@ -100,29 +100,46 @@ class FnoDeskRunner:
         pending = [o for o in self.db.pending_orders() if str(o.get("product_type", "")).upper() == "FNO"]
         market_info = self.db.market()
         current_regime = str(market_info.get("regime", "Neutral"))
+        acc_budget = self.db.account() or {}
+        avail_cash = float(acc_budget.get("cash", 0.0) or 0.0)
+        starting_cap = float(acc_budget.get("starting_capital", 10000.0) or 10000.0)
+        fno_alloc_pct = alloc.get("fno", 0.0) / 100.0
+        base_budget = avail_cash * fno_alloc_pct
+        max_loss_budget = (
+            max(base_budget, min(avail_cash * 0.85, max(7500.0, starting_cap * 0.85)))
+            if (avail_cash <= 25000.0 and fno_alloc_pct >= 0.40)
+            else max(base_budget, min(avail_cash * 0.90, max(2000.0, starting_cap * fno_alloc_pct * 0.85)))
+        )
+        fno_context = {"regime": current_regime, "max_loss_budget": max_loss_budget}
 
         for order in pending:
             sym = order["symbol"]
             strat = order.get("strategy", "Iron Condor")
             order_side = str(order.get("side", "SHORT")).upper()
 
-            # Check max concurrent F&O positions
-            if len(self.db.positions_by_product("FNO")) >= 4:
+            active_fno = self.db.positions_by_product("FNO")
+            if len(active_fno) >= 4:
                 break
 
             underlying = "BANKNIFTY" if "BANKNIFTY" in sym else "NIFTY"
             if order_side in ("LONG", "BUY"):
-                proposal = self.option_buyer.propose(underlying, market_regime=current_regime)
+                proposal = self.option_buyer.propose(underlying, market_regime=current_regime, context=fno_context)
                 if not proposal:
                     self.db.update_order_status(order["id"], "CANCELLED", rejection_reason="Market Open Candlestick / Regime Mismatch")
                     self.db.log("WARN", f"[F&O AMO CANCELLED] Market Open (09:15 IST): Cancelled {strat} on {sym} due to pattern/regime change.")
                     continue
+                if self.risk.approve({**proposal, "action": "BUY", "product_type": "FNO"}, int(proposal.get("lot_size") or 65)) != "APPROVE":
+                    self.db.update_order_status(order["id"], "CANCELLED", rejection_reason="Risk Gate Rejected AMO")
+                    continue
                 success = self.execution.open_option_buy(proposal, lots=1, force_fill=True)
             else:
-                spread = self.strategy.propose(underlying, market_regime=current_regime)
+                spread = self.strategy.propose(underlying, market_regime=current_regime, context=fno_context)
                 if not spread:
                     self.db.update_order_status(order["id"], "CANCELLED", rejection_reason="Market Open S/R / Regime Mismatch")
                     self.db.log("WARN", f"[F&O AMO CANCELLED] Market Open (09:15 IST): Cancelled {strat} on {sym} due to adverse morning gap / regime change.")
+                    continue
+                if self.risk.approve({**spread, "action": "SELL", "product_type": "FNO"}, int(spread.get("lot_size") or 65)) != "APPROVE":
+                    self.db.update_order_status(order["id"], "CANCELLED", rejection_reason="Risk Gate Rejected AMO")
                     continue
                 success = self.execution.open_spread(spread, lots=1, force_fill=True)
 
@@ -159,12 +176,12 @@ class FnoDeskRunner:
                     self._last_close_ts[idx_key] = time.time()
                 self.db.log("INFO", f"[F&O Desk] Managed and closed {closed} option positions")
 
-        # 1b. If market is open, fill any pending F&O AMOs
-        self._fill_pending_amos()
-
-        # 2. Check if auto trading is enabled
+        # 1b. Check if auto trading is enabled BEFORE filling AMOs or scanning new entries
         if not self.db.is_auto_trading_enabled():
             return
+
+        # Fill any pending F&O AMOs when market opens
+        self._fill_pending_amos()
 
         # Throttle new entry scans on the 2s fast monitor to once every 15s (stops decision/log spam)
         now_ts = time.time()
@@ -244,19 +261,19 @@ class FnoDeskRunner:
                     }
                     lot_qty = int(spread.get("lot_size") or self.chain_manager.get_lot_size(index_sym))
                     if self.risk.approve(spread_proposal, lot_qty) == "APPROVE":
-                        self.db.add_decision({
-                            "symbol": index_sym,
-                            "action": "SELL_SPREAD",
-                            "confidence": 85.0,
-                            "strategy": spread["strategy"],
-                            "reason": (
-                                f"F&O Defined Risk Setup: {spread['strategy']} on {index_sym}. "
-                                f"Net Credit: ₹{spread['price']:.2f}, Max Loss: ₹{spread['max_loss']:.2f}, "
-                                f"50% Target: ₹{spread['target']:.2f}, Expiry: {spread['expiry_date']}"
-                            ),
-                            "risk_decision": "APPROVED" if is_open else "QUEUED_AMO"
-                        })
-                        self.execution.open_spread(spread, lots=1)
+                        if self.execution.open_spread(spread, lots=1):
+                            self.db.add_decision({
+                                "symbol": index_sym,
+                                "action": "SELL_SPREAD",
+                                "confidence": 85.0,
+                                "strategy": spread["strategy"],
+                                "reason": (
+                                    f"F&O Defined Risk Setup: {spread['strategy']} on {index_sym}. "
+                                    f"Net Credit: ₹{spread['price']:.2f}, Max Loss: ₹{spread['max_loss']:.2f}, "
+                                    f"50% Target: ₹{spread['target']:.2f}, Expiry: {spread['expiry_date']}"
+                                ),
+                                "risk_decision": "APPROVED" if is_open else "QUEUED_AMO"
+                            })
                 elif not is_fast_tick:
                     self.db.log("INFO", f"[F&O Research] Spread stand-down on {index_sym}: S/R boundary or market regime ({current_regime}) did not qualify.")
 

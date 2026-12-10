@@ -64,12 +64,22 @@ class PortfolioHeatLimiter:
     def check(self, equity, open_positions, new_proposal, new_qty):
         if equity <= 0: return False, "Zero equity"
 
-        # 1. Existing Heat
-        current_heat = sum(
-            float(p["qty"]) * max(abs(float(p.get("current_price") or p["entry_price"]) - float(p.get("stop_loss") or p["entry_price"])), 0.01)
-            for p in open_positions
-        )
-        new_risk = float(new_qty) * max(abs(float(new_proposal["price"]) - float(new_proposal.get("stop_loss") or new_proposal["price"])), 0.01)
+        # 1. Existing Heat (only count downside risk; profit-locked trailing stops contribute 0 risk)
+        def _pos_heat(p):
+            if str(p.get("product_type", "")).upper() == "FNO":
+                return 0.0
+            cur_or_entry = float(p.get("entry_price") or p.get("current_price") or 0.0)
+            sl = float(p.get("stop_loss") or cur_or_entry)
+            side = str(p.get("side", "LONG")).upper()
+            per_share_risk = max(0.0, (cur_or_entry - sl) if side in ("LONG", "BUY") else (sl - cur_or_entry))
+            return float(p["qty"]) * per_share_risk
+
+        current_heat = sum(_pos_heat(p) for p in open_positions)
+        new_px = float(new_proposal["price"])
+        new_sl = float(new_proposal.get("stop_loss") or new_px)
+        new_side = str(new_proposal.get("action", "BUY")).upper()
+        new_risk_ps = max(0.01, (new_px - new_sl) if new_side in ("BUY", "LONG") else (new_sl - new_px))
+        new_risk = float(new_qty) * new_risk_ps
         total_heat = current_heat + new_risk
         allowed_heat = equity * self.max_heat
 

@@ -7,7 +7,7 @@ import json
 from flask import Blueprint, jsonify, current_app
 from ..accounting import portfolio_metrics, is_long_option_position
 from ..market_hours import now_ist, IST, market_phase, market_open
-from .overview import _enrich_trade, _holding_minutes, _compute_fno_greeks
+from .overview import _enrich_trade, _holding_minutes, _compute_fno_greeks, _get_fno_chain
 
 fno_bp = Blueprint("fno", __name__, url_prefix="/api/desks/fno")
 
@@ -50,8 +50,7 @@ def fno_state():
     ]
     enriched_trades = [_enrich_trade(t) for t in raw_trades]
 
-    from ..fno.index_chain import IndexChainManager
-    fno_chain = IndexChainManager(provider)
+    fno_chain = _get_fno_chain(provider)
     fno_expiry = fno_chain.get_next_expiry()
     fno_pcr = fno_chain.estimate_pcr("NIFTY")
 
@@ -139,8 +138,7 @@ def get_fno_positions():
 @fno_bp.route("/chain", methods=["GET"])
 def get_fno_chain():
     provider = current_app.config.get("PROVIDER")
-    from ..fno.index_chain import IndexChainManager
-    fno_chain = IndexChainManager(provider)
+    fno_chain = _get_fno_chain(provider)
     return jsonify({
         "underlying": "NIFTY",
         "expiry": fno_chain.get_next_expiry(),

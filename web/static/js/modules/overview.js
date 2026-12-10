@@ -15,7 +15,7 @@ function formatINR(val) {
 
 function initEquityChart() {
     const ctx = document.getElementById('equityChart');
-    if (!ctx) return;
+    if (!ctx || typeof Chart === 'undefined') return;
 
     equityChartInstance = new Chart(ctx, {
         type: 'line',
@@ -94,8 +94,10 @@ function updateRoadmapTracker(data, portVal, dailyPnl) {
         remValEl.textContent = `${formatINR(remaining)} remaining (+${remPct}%)`;
     }
 
-    // Hyper-Aggressive Daily target: +5.0% of starting capital or current equity
-    const dailyTargetRupees = Math.max(starting * 0.05, currEquity * 0.05);
+    // Dynamic Daily target % from runtime config (fallback 5%)
+    const dailyPctTarget = Number((data.config && data.config.daily_target_pct) || 5.0);
+    const dailyFactor = dailyPctTarget / 100.0;
+    const dailyTargetRupees = Math.max(starting * dailyFactor, currEquity * dailyFactor);
     const dailyTargetEl = document.getElementById('roadmap-daily-target');
     if (dailyTargetEl) dailyTargetEl.textContent = '+' + formatINR(dailyTargetRupees);
 
@@ -121,7 +123,7 @@ function updateRoadmapTracker(data, portVal, dailyPnl) {
 
     if (currEquity < t2) {
         if (tierBadge) {
-            tierBadge.textContent = `⚡ HYPER-AGGRESSIVE MIS (5% DAILY)`;
+            tierBadge.textContent = `⚡ ACTIVE DESK (${dailyPctTarget.toFixed(1)}% DAILY)`;
             tierBadge.className = 'pill pill-rose';
         }
         if (modeTitle) {
@@ -175,7 +177,7 @@ function updateRoadmapTracker(data, portVal, dailyPnl) {
         if (currEquity >= target) {
             daysEl.textContent = '0 Days (Target Reached)';
         } else {
-            const days = Math.ceil(Math.log(target / currEquity) / Math.log(1.05));
+            const days = Math.ceil(Math.log(target / currEquity) / Math.log(1 + Math.max(0.005, dailyFactor)));
             daysEl.textContent = `~${days} Days`;
         }
     }
@@ -298,18 +300,18 @@ function renderAllPositions(positions) {
             <div class="position-card" data-symbol="${escapeAttr(pos.symbol)}" data-product="${escapeAttr(ptype)}" onclick="openPositionDetail(this.dataset.symbol, this.dataset.product)">
                 <div class="position-card-top">
                     <div>
-                        <div class="position-symbol">${pos.symbol}</div>
-                        <div class="position-strategy">${pos.strategy || 'Momentum'}</div>
+                        <div class="position-symbol">${escapeHtml(pos.symbol)}</div>
+                        <div class="position-strategy">${escapeHtml(pos.strategy || 'Momentum')}</div>
                     </div>
                     <div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
-                        <span class="pill ${badgeColor}">${ptype}</span>
+                        <span class="pill ${badgeColor}">${escapeHtml(ptype)}</span>
                         <div class="position-pnl ${pnlClass}">
                             <span class="position-pnl-val">${pnlPrefix}${formatINR(pnl)}</span>
                         </div>
                     </div>
                 </div>
                 <div class="position-meta-grid">
-                    <div class="meta-row"><span>Side:</span> <span class="meta-val">${pos.side || 'LONG'}</span></div>
+                    <div class="meta-row"><span>Side:</span> <span class="meta-val">${escapeHtml(pos.side || 'LONG')}</span></div>
                     <div class="meta-row"><span>Qty:</span> <span class="meta-val">${pos.qty}</span></div>
                     <div class="meta-row"><span>Entry:</span> <span class="meta-val">${formatINR(pos.entry_price)}</span></div>
                     <div class="meta-row"><span>Current:</span> <span class="meta-val font-mono">${formatINR(pos.current_price || pos.entry_price)}</span></div>
@@ -336,18 +338,19 @@ function renderUnifiedTrades(trades) {
         const pnlPrefix = pnl >= 0 ? '+' : '';
         const ptype = String(t.product_type || 'INTRADAY').toUpperCase();
         const badgeColor = ptype === 'FNO' ? 'pill-cyan' : (ptype === 'SWING' ? 'pill-emerald' : 'pill-amber');
-        const timeStr = t.created_at ? t.created_at.slice(11, 19) : '--:--:--';
+        const timeStr = t.exit_time || (t.created_at ? String(t.created_at).slice(11, 19) : '--:--:--');
+        const actionStr = String(t.action || 'SELL').toUpperCase();
 
         return `
             <tr>
-                <td class="font-mono" style="color:var(--text-muted);">${timeStr}</td>
-                <td><span class="pill ${badgeColor}">${ptype}</span></td>
-                <td class="font-mono"><strong>${t.symbol}</strong></td>
-                <td><span class="pill ${t.action === 'BUY' ? 'pill-cyan' : 'pill-rose'}">${t.action}</span></td>
-                <td class="font-mono">${t.qty}</td>
+                <td class="font-mono" style="color:var(--text-muted);">${escapeHtml(timeStr)}</td>
+                <td><span class="pill ${badgeColor}">${escapeHtml(ptype)}</span></td>
+                <td class="font-mono"><strong>${escapeHtml(t.symbol)}</strong></td>
+                <td><span class="pill ${actionStr === 'BUY' ? 'pill-cyan' : 'pill-rose'}">${escapeHtml(actionStr)}</span></td>
+                <td class="font-mono">${escapeHtml(t.qty)}</td>
                 <td class="font-mono">${formatINR(t.exit_price || t.entry_price)}</td>
                 <td class="font-mono ${pnlClass}">${pnlPrefix}${formatINR(pnl)}</td>
-                <td style="color:var(--text-muted); font-size:11px;">${t.exit_reason || t.strategy || 'System exit'}</td>
+                <td style="color:var(--text-muted); font-size:11px;">${escapeHtml(t.exit_reason || t.strategy || 'System exit')}</td>
             </tr>`;
     }).join('');
 }
@@ -396,9 +399,9 @@ function updateCapitalAllocationUI(alloc, totalEquity) {
     if (sIntra) sIntra.value = intra;
     if (sSwing) sSwing.value = swing;
     if (sFno) sFno.value = fno;
-    if (nIntra) nIntra.value = intra;
-    if (nSwing) nSwing.value = swing;
-    if (nFno) nFno.value = fno;
+    if (nIntra && document.activeElement !== nIntra) nIntra.value = intra;
+    if (nSwing && document.activeElement !== nSwing) nSwing.value = swing;
+    if (nFno && document.activeElement !== nFno) nFno.value = fno;
 
     // 3. Sync Rupees
     const eq = totalEquity || lastPortfolioEquity || 100000;
@@ -503,7 +506,16 @@ async function saveCapitalAllocation() {
             return;
         }
 
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const errMsg = data.error || `HTTP ${res.status}`;
+            alert('Could not save allocation: ' + errMsg);
+            if (msg) {
+                msg.textContent = '❌ ' + errMsg;
+                msg.style.color = 'var(--rose)';
+            }
+            return;
+        }
         const updated = data.capital_allocation || payload;
         currentAllocState = {
             intraday: Math.round(Number(updated.intraday !== undefined && updated.intraday !== null ? updated.intraday : 0)),

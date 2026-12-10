@@ -135,6 +135,8 @@ class IntradayExecution:
         self.db = db
         self.cfg = cfg or {}
         self.costs = CostModel(self.cfg)
+        from ..bracket_orders import BracketOrderManager
+        self.bracket_manager = BracketOrderManager(self.db)
 
     def open_long(self, symbol, qty, price, stop_loss, target, atr=0.0, adtv=None, sector="Unknown", strategy="Intraday ORB"):
         if qty <= 0 or any(p.get("symbol") == symbol for p in self.db.positions()):
@@ -173,17 +175,21 @@ class IntradayExecution:
             acc = dict(row) if row else {"cash": 0.0, "initial_capital": 0.0}
             short_margin_pct = float(self.cfg.get("execution", {}).get("short_margin_pct", 0.25))
             open_pos = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
-            reserved = sum(float(x['entry_price']) * float(x['qty']) * short_margin_pct for x in open_pos if x['side'] == 'SHORT')
+            if any(x.get("symbol") == symbol and str(x.get("product_type", "INTRADAY")).upper() == "INTRADAY" for x in open_pos):
+                return False
+            reserved = sum(
+                float(x['entry_price']) * float(x['qty']) * short_margin_pct
+                for x in open_pos
+                if x['side'] == 'SHORT' and str(x.get('product_type', '')).upper() != 'FNO'
+            )
             avail = max(0.0, float(acc.get('cash', 0.0)) - reserved)
             if total_req > avail:
                 return False
             c.execute(
-                """INSERT INTO positions(symbol, side, qty, entry_price, current_price, stop_loss, target,
+                """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
                                          product_type, days_held)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(sleeve, symbol) DO UPDATE SET
-                   qty=qty+excluded.qty, current_price=excluded.current_price""",
+                   VALUES('intraday',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "LONG", int(qty), float(price), float(price), float(stop_loss), float(target),
                     strategy, 80, datetime.now(timezone.utc).isoformat(), sector or "Unknown",
@@ -232,18 +238,20 @@ class IntradayExecution:
                 row = c.execute("SELECT * FROM account WHERE id=1").fetchone()
             acc = dict(row) if row else {"cash": 0.0, "initial_capital": 0.0}
             positions = [dict(r) for r in c.execute("SELECT * FROM positions").fetchall()]
-            reserved_margin = sum(float(x["entry_price"]) * float(x["qty"]) * short_margin_pct
-                                  for x in positions if x["side"] == "SHORT")
+            if any(x.get("symbol") == symbol and str(x.get("product_type", "INTRADAY")).upper() == "INTRADAY" for x in positions):
+                return False
+            reserved_margin = sum(
+                float(x["entry_price"]) * float(x["qty"]) * short_margin_pct
+                for x in positions if x["side"] == "SHORT" and str(x.get("product_type", "")).upper() != "FNO"
+            )
             available_cash = max(0.0, float(acc.get("cash", 0.0)) - reserved_margin)
             if margin_req > available_cash:
                 return False
             c.execute(
-                """INSERT INTO positions(symbol, side, qty, entry_price, current_price, stop_loss, target,
+                """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
                                          product_type, days_held)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(sleeve, symbol) DO UPDATE SET
-                   qty=qty+excluded.qty, current_price=excluded.current_price""",
+                   VALUES('intraday',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "SHORT", int(qty), float(price), float(price), float(stop_loss), float(target),
                     strategy, 80, datetime.now(timezone.utc).isoformat(), sector or "Unknown",
@@ -260,7 +268,7 @@ class IntradayExecution:
         from ..execution import PaperExecution
         exit_price = round_to_tick(float(exit_price))
         exec_engine = PaperExecution(self.db, self.cfg)
-        return exec_engine.close(symbol, exit_price, reason, category, force=force)
+        return exec_engine.close(symbol, exit_price, reason, category, force=force, product_type="INTRADAY")
 
     def mark(self, quotes):
         from ..execution import PaperExecution

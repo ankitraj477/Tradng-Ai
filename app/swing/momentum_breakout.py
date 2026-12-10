@@ -72,9 +72,11 @@ class SwingMomentumBreakoutStrategy(BaseDeskStrategy):
             atr = float(tr.tail(14).mean()) if len(tr) >= 14 else float(latest_c * 0.015)
 
             stop_px = max(latest_c - (2.0 * atr), float(l.iloc[-1]))
-            risk = latest_c - stop_px
-            if risk <= 0: risk = latest_c * 0.015
+            if stop_px >= latest_c:
+                stop_px = round(latest_c - max(1.5 * atr, latest_c * 0.015), 2)
+            risk = max(latest_c - stop_px, latest_c * 0.015)
             target_px = round(latest_c + (2.5 * risk), 2)
+            vol_ratio = round(latest_v / avg_vol, 1) if avg_vol and avg_vol > 0 else 1.0
 
             return {
                 "symbol": target,
@@ -86,8 +88,8 @@ class SwingMomentumBreakoutStrategy(BaseDeskStrategy):
                 "atr": round(atr, 2),
                 "strategy": self.name,
                 "confidence": 85.0,
-                "product_type": "CNC",
-                "reason": f"Stage-2 Breakout above {self.lookback}-day high ({prior_high:.2f}) on {latest_v/avg_vol:.1f}x volume"
+                "product_type": "SWING",
+                "reason": f"Stage-2 Breakout above {self.lookback}-day high ({prior_high:.2f}) on {vol_ratio:.1f}x volume"
             }
 
         return None

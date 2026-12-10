@@ -22,14 +22,21 @@ class CentralKillSwitch:
         self._tripped_at = None
 
     def is_tripped(self):
-        """Returns True if the kill switch is currently active."""
-        if self._tripped:
-            return True, self._trip_reason
-
-        # Check DB persistent setting as well
-        if self.db.get_setting("emergency_kill_switch") == "TRIPPED":
-            return True, self.db.get_setting("emergency_kill_reason") or "Manual or external panic trigger"
-
+        """Returns True if the kill switch is currently active, always syncing with DB state."""
+        try:
+            val = self.db.get_setting("emergency_kill_switch", "NORMAL")
+            if val == "TRIPPED":
+                reason = self.db.get_setting("emergency_kill_reason") or self._trip_reason or "Manual or external panic trigger"
+                self._tripped = True
+                self._trip_reason = reason
+                return True, reason
+            else:
+                self._tripped = False
+                self._trip_reason = None
+                return False, None
+        except Exception:
+            if self._tripped:
+                return True, self._trip_reason
         return False, None
 
     def trigger(self, reason="Emergency kill-switch triggered"):
@@ -133,11 +140,19 @@ class CentralKillSwitch:
         self.trigger(reason)
         closed_count = 0
 
+        # Purge pending AMOs / open orders on emergency flatten
+        if hasattr(self.db, "cancel_all_pending_orders"):
+            try:
+                self.db.cancel_all_pending_orders(f"EMERGENCY FLATTEN: {reason}")
+            except Exception:
+                pass
+
         positions = self.db.positions()
         for p in positions:
             sym = p["symbol"]
+            ptype = str(p.get("product_type", "INTRADAY")).upper()
             price = None
-            if self.provider:
+            if self.provider and ptype != "FNO":
                 try:
                     q = self.provider.quote(sym)
                     if q and q.get("price"):
@@ -147,8 +162,6 @@ class CentralKillSwitch:
 
             if price is None:
                 price = float(p.get("current_price") or p["entry_price"])
-
-            ptype = str(p.get("product_type", "INTRADAY")).upper()
             try:
                 closed_ok = False
                 if ptype == "FNO":
