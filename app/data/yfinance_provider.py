@@ -1030,3 +1030,8 @@ class YFinanceProvider(MarketDataProvider):
                 timestamp.to_pydatetime()
             ),
         }
+
+    def option_chain(self, index_name: str, expiry: str = None):
+        """Return live normalized NSE option chain snapshot for NIFTY / BANKNIFTY."""
+        from ..fno.option_chain_feed import fetch_live_option_chain
+        return fetch_live_option_chain(index_name=index_name, expiry=expiry)

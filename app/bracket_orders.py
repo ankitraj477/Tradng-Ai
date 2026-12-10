@@ -21,10 +21,14 @@ class BracketOrderManager:
 
     def __init__(self, db):
         self.db = db
-        self._init_bracket_table()
+        self._enabled = callable(getattr(self.db, "conn", None))
+        if self._enabled:
+            self._init_bracket_table()
 
     def _init_bracket_table(self):
         """Ensures the bracket_orders table exists in the database."""
+        if not self._enabled:
+            return
         with self.db.conn() as c:
             c.execute("""
                 CREATE TABLE IF NOT EXISTS bracket_orders (
@@ -48,6 +52,8 @@ class BracketOrderManager:
         If long: entry BUY -> SL leg is SELL at stop_loss, Target leg is SELL at target.
         If short: entry SHORT -> SL leg is BUY at stop_loss, Target leg is BUY at target.
         """
+        if not self._enabled:
+            return {}
         now_ts = datetime.now(timezone.utc).isoformat()
         bracket_id = f"BRK-{symbol}-{int(datetime.now().timestamp())}"
         exit_action = "SELL" if side.upper() in ("LONG", "BUY") else "BUY"
@@ -86,6 +92,8 @@ class BracketOrderManager:
         If Target hits -> fills Target and automatically CANCELS Stop-Loss via OCO.
         If Stop-Loss hits -> fills SL and automatically CANCELS Target via OCO.
         """
+        if not self._enabled:
+            return None
         current_px = round_to_tick(current_price)
         with self.db.conn() as c:
             rows = c.execute("""
@@ -155,6 +163,8 @@ class BracketOrderManager:
 
     def cancel_bracket(self, symbol: str, reason: str = "POSITION_CLOSED"):
         """Cancels all active bracket legs when a position is closed manually, at EOD, or replaced."""
+        if not self._enabled:
+            return
         now_ts = datetime.now(timezone.utc).isoformat()
         with self.db.conn() as c:
             c.execute("""
@@ -165,6 +175,8 @@ class BracketOrderManager:
 
     def update_stop_loss(self, symbol: str, new_stop: float):
         """Updates the trigger price of the active Stop-Loss leg (e.g. for dynamic trailing stop / breakeven)."""
+        if not self._enabled:
+            return
         rounded_sl = round_to_tick(new_stop)
         with self.db.conn() as c:
             c.execute("""
@@ -175,6 +187,8 @@ class BracketOrderManager:
 
     def get_active_brackets(self, symbol: Optional[str] = None) -> List[Dict[str, Any]]:
         """Returns currently active bracket legs, optionally filtered by symbol."""
+        if not self._enabled:
+            return []
         with self.db.conn() as c:
             if symbol:
                 rows = c.execute("SELECT * FROM bracket_orders WHERE symbol=? AND status='ACTIVE' ORDER BY id ASC", (symbol,)).fetchall()
@@ -184,6 +198,8 @@ class BracketOrderManager:
 
     def get_all_brackets(self, symbol: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
         """Returns bracket order history including FILLED and CANCELLED_OCO legs."""
+        if not self._enabled:
+            return []
         with self.db.conn() as c:
             if symbol:
                 rows = c.execute("SELECT * FROM bracket_orders WHERE symbol=? ORDER BY id DESC LIMIT ?", (symbol, limit)).fetchall()

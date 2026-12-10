@@ -362,6 +362,9 @@ def state():
     if peak_val > 0:
         drawdown = max(0.0, ((peak_val - metrics["equity"]) / peak_val) * 100.0)
 
+    fno_chain = _get_fno_chain(provider)
+    chain_snapshots = {}
+
     for position in positions:
         position["holding_minutes"] = _holding_minutes(position.get("opened_at"))
         qty = float(position.get("qty", 1) or 1)
@@ -405,6 +408,34 @@ def state():
         position["legs"] = legs_parsed
 
         opt_type = str(position.get("option_type") or "").upper()
+        if p_type == "FNO" and fno_chain and legs_parsed:
+            sym_u = str(position.get("symbol", "")).upper()
+            idx_name = "BANKNIFTY" if "BANKNIFTY" in sym_u else "NIFTY"
+            exp_dt = str(position.get("expiry_date") or "")
+            snap_key = (idx_name, exp_dt)
+            if snap_key not in chain_snapshots:
+                try:
+                    chain_snapshots[snap_key] = fno_chain.get_option_chain(idx_name, exp_dt or None)
+                except Exception:
+                    chain_snapshots[snap_key] = None
+            snap_obj = chain_snapshots.get(snap_key)
+            if snap_obj:
+                from ..fno.pricing import find_chain_contract
+                enriched_legs = []
+                for leg in legs_parsed:
+                    leg_copy = dict(leg) if isinstance(leg, dict) else {"name": str(leg)}
+                    if "strike" in leg_copy:
+                        contract = find_chain_contract(
+                            snap_obj,
+                            float(leg_copy["strike"]),
+                            str(leg_copy.get("type") or opt_type or "CE"),
+                        )
+                        if contract and float(contract.get("ltp") or 0.0) > 0:
+                            leg_copy["live_price"] = round(float(contract["ltp"]), 2)
+                            leg_copy["quote_source"] = "NSE Live"
+                    enriched_legs.append(leg_copy)
+                position["legs"] = enriched_legs
+
         if opt_type == "CE":
             position["option_label"] = "Call (CE)"
         elif opt_type == "PE":
@@ -434,7 +465,6 @@ def state():
     trades_swing = [_enrich_trade(t) for t in trades_swing_raw]
     trades_fno = [_enrich_trade(t) for t in trades_fno_raw]
 
-    fno_chain = _get_fno_chain(provider)
     fno_expiry = fno_chain.get_next_expiry()
     fno_pcr = fno_chain.estimate_pcr("NIFTY")
     fno_greeks = _compute_fno_greeks(positions_fno, fno_chain)

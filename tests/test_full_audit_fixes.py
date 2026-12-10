@@ -261,3 +261,70 @@ def test_frontend_xss_escaping_chart_guard_and_countdown():
     assert "typeof Chart === 'undefined'" in overview_js
     assert "escapeHtml(pos.symbol)" in overview_js
     assert "target.setHours(15, 10, 0, 0)" in intraday_js
+
+
+def test_groww_option_chain_normalization_mtm_and_api_legs():
+    import json
+    from app.fno.index_chain import IndexChainManager
+    from app.fno.option_chain_feed import normalize_groww_payload
+    from app.fno.pricing import price_multi_leg_structure
+
+    sample_raw = {
+        "optionChain": {
+            "expiryDetailsDto": {"expiryDates": ["2026-12-15", "2026-12-22"], "currentExpiry": "2026-12-15"},
+            "optionChains": [
+                {
+                    "strikePrice": 2545000,
+                    "callOption": {"ltp": 360.0, "openInterest": 5000, "volume": 100},
+                    "putOption": {"ltp": 48.10, "openInterest": 12000, "volume": 200},
+                },
+                {
+                    "strikePrice": 2555000,
+                    "callOption": {"ltp": 291.80, "openInterest": 6000, "volume": 150},
+                    "putOption": {"ltp": 73.45, "openInterest": 18000, "volume": 350},
+                },
+            ],
+        }
+    }
+    snap = normalize_groww_payload(sample_raw, "NIFTY", expiry="2026-12-15")
+    assert snap is not None
+    assert snap["expiry"] == "2026-12-15"
+    assert snap["total_put_oi"] == 30000.0
+    assert snap["total_call_oi"] == 11000.0
+
+    legs = [
+        {"action": "SELL", "type": "PE", "strike": 25550, "qty": 65, "name": "NIFTY 25550 PE"},
+        {"action": "BUY", "type": "PE", "strike": 25450, "qty": 65, "name": "NIFTY 25450 PE (Hedge)"},
+    ]
+    priced = price_multi_leg_structure(legs, spot=25900.0, expiry_date="2026-12-15", iv=0.14, snapshot=snap)
+    assert priced["source"] == "option_chain"
+    assert priced["net_credit_mid"] == round(73.45 - 48.10, 2)
+
+    class ChainProv:
+        def quote(self, sym):
+            return {"symbol": sym, "price": 25900.0}
+
+        def option_chain(self, idx, expiry=None):
+            return snap
+
+    chain = IndexChainManager(ChainProv())
+    assert chain.estimate_pcr("NIFTY") == round(30000.0 / 11000.0, 3)
+
+    db = DB(":memory:")
+    db.init()
+    db.ensure_account(20000.0, 50000.0)
+    with db.conn() as c:
+        c.execute(
+            """
+            INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, product_type, entry_cost, option_type, expiry_date, legs_info, opened_at)
+            VALUES('fno', 'NIFTY-2026-12-15-CONDOR-25550P/26450C', 'SELL', 65, 28.10, 25.35, 'FNO', 4673.5, 'CONDOR', '2026-12-15', ?, '2026-12-09T03:45:00Z')
+            """,
+            (json.dumps(legs),),
+        )
+    app = create_app(db=db, cfg={}, provider=ChainProv())
+    client = app.test_client()
+    state = client.get("/api/state").get_json()
+    pos = state["positions"][0]
+    assert pos["legs"][0]["live_price"] == 73.45
+    assert pos["legs"][0]["quote_source"] == "NSE Live"
+    assert pos["legs"][1]["live_price"] == 48.10

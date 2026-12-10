@@ -23,10 +23,10 @@ def test_intraday_stop_breathing_room_enforcement():
     class DummyExecution:
         def __init__(self):
             self.calls = []
-        def open_long(self, sym, qty, price, stop_loss, target, atr):
+        def open_long(self, sym, qty, price, stop_loss, target, atr, **kwargs):
             self.calls.append({"sym": sym, "qty": qty, "price": price, "stop_loss": stop_loss, "target": target, "atr": atr})
             return True
-        def open_short(self, sym, qty, price, stop_loss, target, atr):
+        def open_short(self, sym, qty, price, stop_loss, target, atr, **kwargs):
             self.calls.append({"sym": sym, "qty": qty, "price": price, "stop_loss": stop_loss, "target": target, "atr": atr})
             return True
 
@@ -56,6 +56,7 @@ def test_intraday_stop_breathing_room_enforcement():
     cfg = {
         "capital": {"starting": 10000.0, "target": 50000.0},
         "hyper_aggressive": True,
+        "execution": {"enforce_market_hours": False},
         "market": {"max_open_positions": 2},
         "risk": {"min_trade_notional": 0.0}
     }

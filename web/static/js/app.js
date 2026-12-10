@@ -495,13 +495,16 @@ function renderPositionDetailModal(symbol, productType) {
                     const ltypeLabel = ltype === 'CE' ? 'Call (CE)' : (ltype === 'PE' ? 'Put (PE)' : ltype);
                     const pillCls = act === 'BUY' ? 'pill-emerald' : 'pill-rose';
                     const name = escapeAttr(leg.name || `${underlying} ${leg.strike || ''} ${ltype}`);
+                    const livePxStr = (leg.live_price !== undefined && leg.live_price !== null)
+                        ? ` · LTP ${formatINR(leg.live_price)}`
+                        : '';
                     return `
                         <div class="pos-detail-leg-row">
                             <div style="display:flex; align-items:center; gap:8px;">
                                 <span class="pill ${pillCls}">${escapeAttr(act)}</span>
                                 <span class="font-mono" style="font-weight:700;">${name}</span>
                             </div>
-                            <span class="font-mono" style="color:var(--text-muted);">${escapeAttr(ltypeLabel)} · Qty ${escapeAttr(leg.qty || pos.qty || '')}</span>
+                            <span class="font-mono" style="color:var(--text-muted);">${escapeAttr(ltypeLabel)}${livePxStr} · Qty ${escapeAttr(leg.qty || pos.qty || '')}</span>
                         </div>`;
                 }).join('');
             } else {
