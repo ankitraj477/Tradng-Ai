@@ -93,6 +93,16 @@ class FNOExecution:
                 "status": "PENDING",
                 "strategy": proposal.get("strategy", "Iron Condor")
             })
+            from ..trade_logger import log_trade_event
+            log_trade_event(
+                "AMO_PLACED", symbol, "FNO", "SELL", "SELL", qty, entry_credit, db=self.db,
+                sleeve="fno", stop_loss=sl, target=tp, capital_deployed=margin_req,
+                strategy=proposal.get("strategy", "Iron Condor"), confidence=proposal.get("confidence", 80),
+                pricing_source=proposal.get("pricing_source", ""), spot=proposal.get("sr_levels", {}).get("spot"),
+                iv=proposal.get("iv"), expiry_date=proposal.get("expiry_date", ""),
+                option_type=proposal.get("option_type", ""), strike_price=proposal.get("strike_price"),
+                legs=proposal.get("legs") or proposal.get("legs_info"), reason="Market Closed F&O Spread AMO",
+            )
             self.db.log(
                 "INFO",
                 f"[F&O AMO PLACED] Market CLOSED. Placed F&O After-Market Order (AMO) for {proposal.get('strategy')} on {symbol} "
@@ -120,6 +130,9 @@ class FNOExecution:
             if (margin_req + entry_tx_cost) > avail:
                 return False
 
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(acc.get("cash", 0.0))
+            spot_px = float(proposal.get("sr_levels", {}).get("spot") or 0.0)
             c.execute(
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
@@ -129,15 +142,15 @@ class FNOExecution:
                     symbol, "SELL", qty, entry_credit, entry_credit,
                     sl, tp,
                     proposal.get("strategy"), proposal.get("confidence", 80),
-                    datetime.now(timezone.utc).isoformat(), "INDICES",
-                    float(proposal.get("sr_levels", {}).get("spot") or 0.0), margin_req, entry_tx_cost, "FNO",
+                    opened_iso, "INDICES",
+                    spot_px, margin_req, entry_tx_cost, "FNO",
                     proposal.get("strike_price", 0.0), proposal.get("option_type", ""),
                     proposal.get("expiry_date", ""), proposal.get("legs_info", "")
                 )
             )
             # Reserve margin + entry statutory fee in cash (preserving cash + marked_positions == start + realized - open_entry_costs)
             c.execute("UPDATE account SET cash=cash-?, updated_at=? WHERE id=1",
-                      (margin_req + entry_tx_cost, datetime.now(timezone.utc).isoformat()))
+                      (margin_req + entry_tx_cost, opened_iso))
 
         # Record executed order in orders table
         self.db.add_order({
@@ -154,6 +167,19 @@ class FNOExecution:
             "strategy": proposal.get("strategy", "Iron Condor")
         })
 
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", symbol, "FNO", "SELL", "SELL", qty, entry_credit, db=self.db,
+            sleeve="fno", stop_loss=sl, target=tp, opened_at=opened_iso,
+            entry_cost=entry_tx_cost, capital_deployed=margin_req,
+            cash_before=cash_before, cash_after=cash_before - (margin_req + entry_tx_cost),
+            strategy=proposal.get("strategy", "Iron Condor"), confidence=proposal.get("confidence", 80),
+            pricing_source=proposal.get("pricing_source", ""), spot=spot_px or None,
+            iv=proposal.get("iv"), expiry_date=proposal.get("expiry_date", ""),
+            option_type=proposal.get("option_type", ""), strike_price=proposal.get("strike_price"),
+            legs=proposal.get("legs") or proposal.get("legs_info"),
+            reason=proposal.get("reason") or "F&O Spread Opened",
+        )
         self.db.log(
             "INFO",
             f"FNO OPEN {proposal.get('strategy', 'Iron Condor')} {symbol} x{qty} (Credit Collected: ₹{entry_credit:.2f}/sh, Margin: ₹{margin_req:.2f})"
@@ -198,6 +224,16 @@ class FNOExecution:
                 "status": "PENDING",
                 "strategy": proposal.get("strategy", f"Long {option_type}"),
             })
+            from ..trade_logger import log_trade_event
+            log_trade_event(
+                "AMO_PLACED", symbol, "FNO", "LONG", "BUY", qty, entry_premium, db=self.db,
+                sleeve="fno", stop_loss=sl, target=tp, entry_cost=fees, capital_deployed=entry_premium * qty,
+                strategy=proposal.get("strategy", f"Long {option_type}"), confidence=proposal.get("confidence", 80),
+                pricing_source=proposal.get("pricing_source", ""), spot=spot or None,
+                iv=proposal.get("iv"), expiry_date=proposal.get("expiry_date", ""),
+                option_type=option_type, strike_price=proposal.get("strike_price"),
+                legs=proposal.get("legs") or proposal.get("legs_info"), reason="Market Closed F&O Option Buy AMO",
+            )
             self.db.log(
                 "INFO",
                 f"[F&O AMO PLACED] Market CLOSED. Placed F&O Option Buy AMO for {proposal.get('strategy')} on {symbol} "
@@ -227,6 +263,8 @@ class FNOExecution:
                 return False
 
             target_step = round(max(0.0, (tp - entry_premium)), 2) if tp else 0.0
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(acc.get("cash", 0.0))
             c.execute(
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
@@ -236,14 +274,14 @@ class FNOExecution:
                     symbol, "LONG", qty, entry_premium, entry_premium,
                     sl, tp,
                     proposal.get("strategy"), proposal.get("confidence", 80),
-                    datetime.now(timezone.utc).isoformat(), "INDICES",
+                    opened_iso, "INDICES",
                     spot, fees, target_step, "FNO",
                     float(proposal.get("strike_price", 0.0)), option_type,
                     proposal.get("expiry_date", ""), proposal.get("legs_info", "")
                 )
             )
             c.execute("UPDATE account SET cash=cash-?, updated_at=? WHERE id=1",
-                      (total_req, datetime.now(timezone.utc).isoformat()))
+                      (total_req, opened_iso))
 
         self.db.add_order({
             "symbol": symbol,
@@ -259,6 +297,19 @@ class FNOExecution:
             "strategy": proposal.get("strategy", f"Long {option_type}"),
         })
 
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", symbol, "FNO", "LONG", "BUY", qty, entry_premium, db=self.db,
+            sleeve="fno", stop_loss=sl, target=tp, opened_at=opened_iso,
+            entry_cost=fees, capital_deployed=entry_premium * qty,
+            cash_before=cash_before, cash_after=cash_before - total_req,
+            strategy=proposal.get("strategy", f"Long {option_type}"), confidence=proposal.get("confidence", 80),
+            pricing_source=proposal.get("pricing_source", ""), spot=spot or None,
+            iv=proposal.get("iv"), expiry_date=proposal.get("expiry_date", ""),
+            option_type=option_type, strike_price=proposal.get("strike_price"),
+            legs=proposal.get("legs") or proposal.get("legs_info"),
+            reason=proposal.get("reason") or "F&O Option Buy Opened",
+        )
         self.db.log(
             "INFO",
             f"FNO BUY {proposal.get('strategy')} {symbol} x{qty} @ ₹{entry_premium:.2f} "
@@ -332,6 +383,8 @@ class FNOExecution:
                 trade_side = "SELL"
                 trade_capital = margin_req
 
+            acc_row = c.execute("SELECT cash FROM account WHERE id=1").fetchone()
+            cash_before = float(acc_row[0]) if acc_row else 0.0
             c.execute(
                 """INSERT INTO trades(symbol, action, side, entry_price, exit_price, qty, capital, stop_loss, target,
                                      holding_seconds, pnl, pnl_pct, strategy, confidence, regime, entry_reason,
@@ -351,6 +404,18 @@ class FNOExecution:
             c.execute("UPDATE account SET cash=cash+?, updated_at=? WHERE id=1",
                       (max(0.0, capital_released), now_utc.isoformat()))
 
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "CLOSE", symbol, "FNO", trade_side, close_action, qty, entry_price, db=self.db,
+            sleeve=pos_sleeve, exit_price=current_premium, stop_loss=p.get("stop_loss"), target=p.get("target"),
+            opened_at=p.get("opened_at"), holding_seconds=holding_seconds, gross_pnl=gross_pnl,
+            entry_cost=entry_fee, exit_cost=exit_fee, net_pnl=net_pnl, pnl_pct=pnl_pct,
+            capital_deployed=trade_capital, cash_before=cash_before, cash_after=cash_before + max(0.0, capital_released),
+            strategy=p.get("strategy"), confidence=p.get("confidence"),
+            spot=float(p.get("atr") or 0.0) or None, expiry_date=p.get("expiry_date", ""),
+            option_type=p.get("option_type", ""), strike_price=p.get("strike_price"),
+            legs=p.get("legs_info"), reason=reason,
+        )
         self.db.log(
             "INFO",
             f"FNO CLOSE {symbol} ({trade_side}) Premium: ₹{current_premium:.2f} (Entry: ₹{entry_price:.2f}) "

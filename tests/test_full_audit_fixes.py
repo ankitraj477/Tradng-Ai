@@ -385,3 +385,59 @@ def test_expiry_mismatch_rejection_zero_ltp_guard_and_bool_desk_config():
         db, NoChainProv(), cfg={"desks": {"enabled": True, "intraday": True}, "execution": {"enforce_market_hours": False}}
     )
     intra_runner.run_cycle()  # Should complete without AttributeError
+
+
+def test_forensic_trade_audit_logger_open_close_and_api(tmp_path, monkeypatch):
+    from app.trade_logger import read_recent_trade_audit
+
+    monkeypatch.setattr("app.trade_logger._resolve_log_dir", lambda db=None, log_dir=None: tmp_path)
+
+    db = DB(":memory:")
+    db.init()
+    db.ensure_account(20000.0, 50000.0)
+    fno = FNOExecution(db, {"execution": {"enforce_market_hours": False}})
+
+    spread = {
+        "symbol": "NIFTY-2026-12-22-BCS-26450C/26600C",
+        "price": 18.5,
+        "margin_required": 8500.0,
+        "max_loss": 8500.0,
+        "lot_size": 65,
+        "stop_loss": 37.0,
+        "target": 9.25,
+        "expiry_date": "2026-12-22",
+        "option_type": "CE",
+        "strike_price": 26450.0,
+        "pricing_source": "option_chain",
+        "iv": 0.149,
+        "sr_levels": {"spot": 25860.0},
+        "legs": [
+            {"action": "SELL", "type": "CE", "strike": 26450, "qty": 65, "name": "NIFTY 26450 CE"},
+            {"action": "BUY", "type": "CE", "strike": 26600, "qty": 65, "name": "NIFTY 26600 CE"},
+        ],
+        "strategy": "NIFTY Bear Call Spread",
+    }
+    assert fno.open_spread(spread, lots=1) is True
+    assert fno.close("NIFTY-2026-12-22-BCS-26450C/26600C", 9.0, "50% Profit Target") is True
+
+    events = read_recent_trade_audit(limit=10, log_dir=tmp_path)
+    assert len(events) == 2
+    close_ev, open_ev = events[0], events[1]
+    assert open_ev["event"] == "OPEN"
+    assert open_ev["expiry_date"] == "2026-12-22"
+    assert open_ev["pricing_source"] == "option_chain"
+    assert len(open_ev["legs"]) == 2
+    assert close_ev["event"] == "CLOSE"
+    assert close_ev["entry_price"] == 18.5
+    assert close_ev["exit_price"] == 9.0
+    assert "IST" in close_ev["buy_time_ist"] and "IST" in close_ev["sell_time_ist"]
+    assert close_ev["net_pnl"] > 0
+
+    log_txt = (tmp_path / "trade_audit.log").read_text(encoding="utf-8")
+    assert "NIFTY-2026-12-22-BCS-26450C/26600C" in log_txt
+    assert "Expiry: 2026-12-22" in log_txt
+
+    app = create_app(db=db, cfg={})
+    res = app.test_client().get("/api/audit/trades?product=FNO&limit=5")
+    assert res.status_code == 200
+    assert res.get_json()["count"] == 2

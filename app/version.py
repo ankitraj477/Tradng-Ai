@@ -3,5 +3,5 @@ Tradng-Ai Version Registry
 Canonical single source of truth for dashboard and engine versioning.
 """
 
-__version__ = "8.0.8"
+__version__ = "8.0.9"
 VERSION = __version__

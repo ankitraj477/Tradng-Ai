@@ -185,6 +185,8 @@ class IntradayExecution:
             avail = max(0.0, float(acc.get('cash', 0.0)) - reserved)
             if total_req > avail:
                 return False
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(acc.get("cash", 0.0))
             c.execute(
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
@@ -192,12 +194,19 @@ class IntradayExecution:
                    VALUES('intraday',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "LONG", int(qty), float(price), float(price), float(stop_loss), float(target),
-                    strategy, 80, datetime.now(timezone.utc).isoformat(), sector or "Unknown",
+                    strategy, 80, opened_iso, sector or "Unknown",
                     float(atr), cost, target_step, "INTRADAY", 0
                 )
             )
             c.execute("UPDATE account SET cash=cash-?, updated_at=? WHERE id=1",
-                      (total_req, datetime.now(timezone.utc).isoformat()))
+                      (total_req, opened_iso))
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", symbol, "INTRADAY", "LONG", "BUY", int(qty), float(price), db=self.db,
+            sleeve="intraday", stop_loss=float(stop_loss), target=float(target), opened_at=opened_iso,
+            entry_cost=cost, capital_deployed=val, cash_before=cash_before, cash_after=cash_before - total_req,
+            strategy=strategy, confidence=80, reason="Intraday Long Entry",
+        )
         self.db.log("INFO", f"[Intraday] BUY {symbol} x{qty} @ {price:.2f} (SL: {stop_loss:.2f}, TP: {target:.2f})")
         return True
 
@@ -247,6 +256,8 @@ class IntradayExecution:
             available_cash = max(0.0, float(acc.get("cash", 0.0)) - reserved_margin)
             if margin_req > available_cash:
                 return False
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(acc.get("cash", 0.0))
             c.execute(
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
                                          strategy, confidence, opened_at, sector, atr, entry_cost, target_step,
@@ -254,13 +265,20 @@ class IntradayExecution:
                    VALUES('intraday',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     symbol, "SHORT", int(qty), float(price), float(price), float(stop_loss), float(target),
-                    strategy, 80, datetime.now(timezone.utc).isoformat(), sector or "Unknown",
+                    strategy, 80, opened_iso, sector or "Unknown",
                     float(atr), cost, target_step, "INTRADAY", 0
                 )
             )
             # Only transaction costs leave cash; margin is tracked via position reserved_margin
             c.execute("UPDATE account SET cash=cash-?, updated_at=? WHERE id=1",
-                      (cost, datetime.now(timezone.utc).isoformat()))
+                      (cost, opened_iso))
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", symbol, "INTRADAY", "SHORT", "SHORT", int(qty), float(price), db=self.db,
+            sleeve="intraday", stop_loss=float(stop_loss), target=float(target), opened_at=opened_iso,
+            entry_cost=cost, capital_deployed=val * short_margin_pct, cash_before=cash_before, cash_after=cash_before - cost,
+            strategy=strategy, confidence=80, reason="Intraday Short Entry",
+        )
         self.db.log("INFO", f"[Intraday] SHORT {symbol} x{qty} @ {price:.2f} (SL: {stop_loss:.2f}, TP: {target:.2f}, margin: {val * short_margin_pct:.2f})")
         return True
 

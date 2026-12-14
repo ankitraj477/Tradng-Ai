@@ -88,6 +88,13 @@ class SwingExecution:
                 "status": "PENDING",
                 "strategy": proposal.get("strategy", "Swing Pullback")
             })
+            from ..trade_logger import log_trade_event
+            log_trade_event(
+                "AMO_PLACED", symbol, "SWING", "LONG", "BUY", qty, price, db=self.db,
+                sleeve="swing", stop_loss=proposal.get("stop_loss"), target=proposal.get("target"),
+                entry_cost=cost, capital_deployed=notional, strategy=proposal.get("strategy", "Swing Pullback"),
+                confidence=proposal.get("confidence", 80), reason="Market Closed AMO Queued",
+            )
             self.db.log("INFO", f"[AMO PLACED] Market CLOSED. Placed After-Market Order (AMO) for {symbol} x{qty} @ ₹{price:.2f}. Will execute at 09:15 AM IST.")
             return True
 
@@ -113,6 +120,8 @@ class SwingExecution:
                 return False
 
             target_step = abs(float(proposal["target"]) - price) if proposal.get("target") else 0.0
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(acc.get("cash", 0.0))
 
             c.execute(
                 """INSERT INTO positions(sleeve, symbol, side, qty, entry_price, current_price, stop_loss, target,
@@ -122,16 +131,24 @@ class SwingExecution:
                 (
                     symbol, "LONG", qty, price, price, proposal.get("stop_loss"), proposal.get("target"),
                     proposal.get("strategy", "Swing Pullback"), proposal.get("confidence", 80),
-                    datetime.now(timezone.utc).isoformat(), proposal.get("sector", "Unknown"),
+                    opened_iso, proposal.get("sector", "Unknown"),
                     proposal.get("atr", 0.0), cost, target_step, "SWING", 0
                 )
             )
             c.execute("UPDATE account SET cash=cash-?, updated_at=? WHERE id=1",
-                      (total_req, datetime.now(timezone.utc).isoformat()))
+                      (total_req, opened_iso))
 
         if sl is not None and tp is not None:
             self.bracket_manager.create_bracket(symbol, "LONG", qty, price, sl, tp)
 
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", symbol, "SWING", "LONG", "BUY", qty, price, db=self.db,
+            sleeve="swing", stop_loss=sl, target=tp, opened_at=opened_iso,
+            entry_cost=cost, capital_deployed=notional, cash_before=cash_before, cash_after=cash_before - total_req,
+            strategy=proposal.get("strategy", "Swing Pullback"), confidence=proposal.get("confidence", 80),
+            reason=proposal.get("reason") or "Swing Delivery Entry",
+        )
         self.db.log("INFO", f"SWING BUY {symbol} x{qty} @ {price:.2f} (Target: ₹{proposal.get('target', 0):.2f})")
         return True
 
@@ -172,6 +189,8 @@ class SwingExecution:
 
             days_held = int(p.get("days_held") or 0)
 
+            acc_row = c.execute("SELECT cash FROM account WHERE id=1").fetchone()
+            cash_before = float(acc_row[0]) if acc_row else 0.0
             c.execute(
                 """INSERT INTO trades(symbol, action, side, entry_price, exit_price, qty, capital, stop_loss, target,
                                      holding_seconds, pnl, pnl_pct, strategy, confidence, regime, entry_reason,
@@ -191,6 +210,15 @@ class SwingExecution:
 
         self.bracket_manager.cancel_bracket(symbol, reason=reason)
 
+        from ..trade_logger import log_trade_event
+        log_trade_event(
+            "CLOSE", symbol, "SWING", "LONG", "SELL", qty, entry_price, db=self.db,
+            sleeve=pos_sleeve, exit_price=price, stop_loss=p.get("stop_loss"), target=p.get("target"),
+            opened_at=p.get("opened_at"), holding_seconds=holding_sec, gross_pnl=gross_pnl,
+            entry_cost=entry_cost, exit_cost=exit_cost, net_pnl=net_pnl, pnl_pct=pnl_pct,
+            capital_deployed=entry_price * qty, cash_before=cash_before, cash_after=cash_before + (notional - exit_cost),
+            strategy=p.get("strategy"), confidence=p.get("confidence"), reason=f"{reason} (days_held={days_held})",
+        )
         self.db.log("INFO", f"SWING SELL {symbol} @ {price:.2f} P&L: ₹{net_pnl:.2f} ({pnl_pct:+.2f}%) Reason: {reason}")
         return True
 

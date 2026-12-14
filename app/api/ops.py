@@ -80,6 +80,19 @@ def stream_logs():
     return jsonify({"logs": logs, "count": len(logs)})
 
 
+@ops_bp.route("/api/audit/trades", methods=["GET"])
+def trade_audit_history():
+    from ..trade_logger import read_recent_trade_audit
+    try:
+        limit = min(500, max(1, int(request.args.get("limit", 100))))
+    except (ValueError, TypeError):
+        limit = 100
+    symbol = request.args.get("symbol")
+    product = request.args.get("product")
+    events = read_recent_trade_audit(limit=limit, symbol=symbol, product_type=product)
+    return jsonify({"events": events, "count": len(events)})
+
+
 @ops_bp.route("/api/allocation", methods=["GET", "POST"])
 def handle_capital_allocation_alias():
     """Hyphenated route for backward compatibility."""

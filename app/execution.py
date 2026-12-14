@@ -64,17 +64,26 @@ class PaperExecution:
             if value + cost > avail:
                 return False
             target_step = abs(float(tp) - fill) if tp is not None else 0.0
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(a.get('cash', 0.0))
             c.execute("""INSERT INTO positions(sleeve,symbol,side,qty,entry_price,current_price,stop_loss,target,strategy,confidence,opened_at,sector,atr,entry_cost,target_step,product_type)
                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 sleeve_name, p['symbol'], 'LONG', qty, fill, fill, sl, tp, p['strategy'], p['confidence'],
-                datetime.now(timezone.utc).isoformat(), p.get('sector', 'Unknown'), p.get('atr'), cost, target_step, prod_type
+                opened_iso, p.get('sector', 'Unknown'), p.get('atr'), cost, target_step, prod_type
             ))
-            c.execute("UPDATE account SET cash=cash-?,updated_at=? WHERE id=1", (value + cost, datetime.now(timezone.utc).isoformat()))
+            c.execute("UPDATE account SET cash=cash-?,updated_at=? WHERE id=1", (value + cost, opened_iso))
 
         # Register active OCO bracket pair
         if sl is not None and tp is not None:
             self.bracket_manager.create_bracket(p['symbol'], 'LONG', qty, fill, sl, tp)
 
+        from .trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", p['symbol'], prod_type, "LONG", "BUY", qty, fill, db=self.db,
+            sleeve=sleeve_name, stop_loss=sl, target=tp, opened_at=opened_iso,
+            entry_cost=cost, capital_deployed=value, cash_before=cash_before, cash_after=cash_before - (value + cost),
+            strategy=p.get('strategy'), confidence=p.get('confidence'), reason=p.get('reason') or regime,
+        )
         self.db.log('INFO', f"PAPER BUY {p['symbol']} x{qty} @ {fill:.2f}")
         return True
 
@@ -126,18 +135,27 @@ class PaperExecution:
             if margin + entry_cost > avail:
                 return False
             target_step = abs(fill - float(tp)) if tp is not None else 0.0
+            opened_iso = datetime.now(timezone.utc).isoformat()
+            cash_before = float(a.get('cash', 0.0))
             c.execute("""INSERT INTO positions(sleeve,symbol,side,qty,entry_price,current_price,stop_loss,target,strategy,confidence,opened_at,sector,atr,entry_cost,target_step,product_type)
                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 sleeve_name, p['symbol'], 'SHORT', qty, fill, fill, sl, tp, p['strategy'], p['confidence'],
-                datetime.now(timezone.utc).isoformat(), p.get('sector', 'Unknown'), p.get('atr'), entry_cost, target_step, prod_type
+                opened_iso, p.get('sector', 'Unknown'), p.get('atr'), entry_cost, target_step, prod_type
             ))
             # Only actual entry costs leave cash; margin is tracked via position.
-            c.execute("UPDATE account SET cash=cash-?,updated_at=? WHERE id=1", (entry_cost, datetime.now(timezone.utc).isoformat()))
+            c.execute("UPDATE account SET cash=cash-?,updated_at=? WHERE id=1", (entry_cost, opened_iso))
 
         # Register active OCO bracket pair
         if sl is not None and tp is not None:
             self.bracket_manager.create_bracket(p['symbol'], 'SHORT', qty, fill, sl, tp)
 
+        from .trade_logger import log_trade_event
+        log_trade_event(
+            "OPEN", p['symbol'], prod_type, "SHORT", "SHORT", qty, fill, db=self.db,
+            sleeve=sleeve_name, stop_loss=sl, target=tp, opened_at=opened_iso,
+            entry_cost=entry_cost, capital_deployed=margin, cash_before=cash_before, cash_after=cash_before - entry_cost,
+            strategy=p.get('strategy'), confidence=p.get('confidence'), reason=p.get('reason') or regime,
+        )
         self.db.log('INFO', f"PAPER SHORT {p['symbol']} x{qty} @ {fill:.2f} margin={margin:.2f}")
         return True
 
@@ -193,6 +211,8 @@ class PaperExecution:
                 opened = datetime.now(timezone.utc)
             holding = max(0.0, (datetime.now(timezone.utc) - opened).total_seconds())
             pnl_pct = pnl / entry_cap * 100 if entry_cap else 0
+            acc_row = c.execute("SELECT cash FROM account WHERE id=1").fetchone()
+            cash_before = float(acc_row[0]) if acc_row else 0.0
             c.execute("""INSERT INTO trades(symbol,action,side,entry_price,exit_price,qty,capital,stop_loss,target,holding_seconds,pnl,pnl_pct,strategy,confidence,regime,entry_reason,exit_reason,risk_decision,created_at,product_type)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 symbol, 'SELL' if side == 'LONG' else 'COVER', side, p['entry_price'], fill, p['qty'],
@@ -206,6 +226,16 @@ class PaperExecution:
         # Cancel active bracket legs for this position
         self.bracket_manager.cancel_bracket(symbol, reason=reason)
 
+        from .trade_logger import log_trade_event
+        log_trade_event(
+            "CLOSE", symbol, prod_type, side, 'SELL' if side == 'LONG' else 'COVER', p['qty'],
+            p['entry_price'], db=self.db, sleeve=pos_sleeve, exit_price=fill,
+            stop_loss=p.get('stop_loss'), target=p.get('target'), opened_at=p.get('opened_at'),
+            holding_seconds=holding, gross_pnl=gross, entry_cost=entry_cost, exit_cost=exit_cost,
+            net_pnl=pnl, pnl_pct=pnl_pct, capital_deployed=entry_cap,
+            cash_before=cash_before, cash_after=cash_before + (released - exit_cost),
+            strategy=p.get('strategy'), confidence=p.get('confidence'), reason=reason,
+        )
         self.db.log('INFO', f"PAPER {side} CLOSE {symbol} @ {fill:.2f} P&L={pnl:.2f}")
         return True
 
