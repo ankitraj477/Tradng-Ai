@@ -210,13 +210,17 @@ class FNOPositionManager:
 
                 # Delta-breach risk exit when short strike delta expands past threshold (default 0.35)
                 iv = estimate_vix_iv(getattr(self.chain, "provider", None) if self.chain else None)
-                snap = fetch_option_chain_snapshot(getattr(self.chain, "provider", None) if self.chain else None, underlying, expiry_date=expiry_date)
+                snap = (
+                    self.chain.get_option_chain(underlying, expiry_date)
+                    if (self.chain and hasattr(self.chain, "get_option_chain"))
+                    else fetch_option_chain_snapshot(getattr(self.chain, "provider", None) if self.chain else None, underlying, expiry_date=expiry_date)
+                )
                 delta_breach_limit = float(fno_cfg.get("delta_breach_limit", 0.35))
                 is_sane_spot = (baseline_spot <= 0) or (abs(spot - baseline_spot) / baseline_spot <= 0.25)
                 if not is_opening_settlement and legs and spot > 0 and expiry_date and is_sane_spot:
                     try:
                         mtm_now = price_multi_leg_structure(legs, spot=spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=now_dt)
-                        if mtm_now["max_short_delta"] >= delta_breach_limit:
+                        if (not self.cfg.get("live_data", False) or mtm_now["source"] == "option_chain") and mtm_now["max_short_delta"] >= delta_breach_limit:
                             self.execution.close(
                                 symbol,
                                 current_premium,
@@ -235,9 +239,12 @@ class FNOPositionManager:
                             mtm_now = price_multi_leg_structure(legs, spot=spot, expiry_date=expiry_date, iv=iv, snapshot=snap, ref_dt=effective_now)
                             if mtm_now["source"] == "option_chain":
                                 new_premium = float(mtm_now["net_credit_mid"])
-                            else:
+                            elif not self.cfg.get("live_data", False):
                                 mtm_entry = price_multi_leg_structure(legs, spot=baseline_spot, expiry_date=expiry_date, iv=iv, snapshot=None, ref_dt=opened_dt_val)
                                 new_premium = entry_credit + (float(mtm_now["net_credit_mid"]) - float(mtm_entry["net_credit_mid"]))
+                            else:
+                                # Live mode with missing chain quote: keep last confirmed MTM instead of switching to BS
+                                new_premium = current_premium
                         else:
                             expiry_dt = datetime.strptime(expiry_date[:10], "%Y-%m-%d").replace(hour=15, minute=30, tzinfo=IST)
                             total_span = max(1.0, (expiry_dt - opened_dt_val).total_seconds())
@@ -332,13 +339,19 @@ class FNOPositionManager:
             try:
                 provider = getattr(self.chain, "provider", None) if self.chain else None
                 iv = estimate_vix_iv(provider)
-                snap = fetch_option_chain_snapshot(provider, underlying, expiry_date=expiry_date)
+                snap = (
+                    self.chain.get_option_chain(underlying, expiry_date)
+                    if (self.chain and hasattr(self.chain, "get_option_chain"))
+                    else fetch_option_chain_snapshot(provider, underlying, expiry_date=expiry_date)
+                )
                 mtm_now = price_option_leg(spot=spot, strike=strike, option_type=option_type, expiry_date=expiry_date, iv=iv, snapshot=snap, action="SELL", ref_dt=now_dt)
                 if mtm_now["source"] == "option_chain":
                     est_premium = float(mtm_now["mid"])
-                else:
+                elif not self.cfg.get("live_data", False):
                     mtm_entry = price_option_leg(spot=baseline_spot, strike=strike, option_type=option_type, expiry_date=expiry_date, iv=iv, snapshot=None, action="SELL", ref_dt=opened_dt_val)
                     est_premium = round(max(0.50, entry_premium + (float(mtm_now["mid"]) - float(mtm_entry["mid"]))), 2)
+                else:
+                    est_premium = current_premium
                 if current_premium > stop_loss_premium and current_premium < target_premium:
                     current_premium = est_premium
                     self.db.update_current_price(symbol, current_premium, product_type="FNO")

@@ -176,6 +176,8 @@ class IronCondorStrategy(BaseDeskStrategy):
             }
 
         priced = self.chain.price_structure(idx, legs, expiry_date=expiry, spot=spot, iv=iv)
+        if self.cfg.get("live_data", False) and priced.get("source") != "option_chain":
+            return None
         # Round to 0.10 INR so both 0.5x target and 2.0x stop-loss sit cleanly on NSE 0.05 ticks
         est_credit = round(float(priced["net_credit"]), 1)
         if est_credit <= 1.0 or est_credit >= wing_width:

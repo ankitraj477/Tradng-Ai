@@ -44,7 +44,9 @@ class IntradayDeskRunner:
 
         # 2. Check market hours and entry window (09:30 - 14:45 IST)
         enforce_hours = self.cfg.get("execution", {}).get("enforce_market_hours", True)
-        allow_midday = bool(self.cfg.get("desks", {}).get("intraday", {}).get("allow_midday", True))
+        desks_cfg = self.cfg.get("desks", {})
+        intra_cfg = desks_cfg.get("intraday", {}) if isinstance(desks_cfg, dict) else {}
+        allow_midday = bool(intra_cfg.get("allow_midday", True)) if isinstance(intra_cfg, dict) else bool(desks_cfg.get("allow_midday", True) if isinstance(desks_cfg, dict) else True)
         if enforce_hours and (not market_open(now) or not self.timing.can_enter(now, allow_midday=allow_midday)):
             self.db.log("INFO", f"[Intraday Desk] Outside intraday entry window. Monitoring only.")
             return

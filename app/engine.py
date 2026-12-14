@@ -1049,7 +1049,8 @@ class TradingEngine:
         )
 
         current_peak = float(account.get("peak_value", 0) or 0)
-        if current_peak > 0 and metrics["equity"] > 1.5 * current_peak:
+        unrealized = float(metrics.get("long_unrealized", 0.0) + metrics.get("short_unrealized", 0.0))
+        if current_peak > 0 and metrics["equity"] > 1.5 * current_peak and unrealized > 0.5 * current_peak:
             self.db.log(
                 "WARN",
                 f"Equity valuation spike detected: ₹{metrics['equity']:.2f} vs current peak ₹{current_peak:.2f}. "

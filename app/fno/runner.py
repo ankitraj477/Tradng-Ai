@@ -36,6 +36,7 @@ class FnoDeskRunner:
         self._fast_thread = None
         self._last_entry_scan_ts = 0.0
         self._last_close_ts: dict[str, float] = {}
+        self._last_spread_close_ts: dict[str, float] = {}
         self._last_cash_warn_ts: dict[str, float] = {}
 
     def start_fast_monitor(self):
@@ -167,13 +168,18 @@ class FnoDeskRunner:
 
         closed = 0
         if is_open:
-            before_syms = {p["symbol"] for p in self.db.positions_by_product("FNO")}
+            before_pos = {p["symbol"]: str(p.get("side", "SELL")).upper() for p in self.db.positions_by_product("FNO")}
             closed = self.position_manager.manage(now)
             if closed > 0:
                 after_syms = {p["symbol"] for p in self.db.positions_by_product("FNO")}
-                for closed_sym in (before_syms - after_syms):
-                    idx_key = "BANKNIFTY" if "BANKNIFTY" in closed_sym else "NIFTY"
-                    self._last_close_ts[idx_key] = time.time()
+                close_t = time.time()
+                for closed_sym, closed_side in before_pos.items():
+                    if closed_sym not in after_syms:
+                        idx_key = "BANKNIFTY" if "BANKNIFTY" in closed_sym else "NIFTY"
+                        if closed_side in ("LONG", "BUY"):
+                            self._last_close_ts[idx_key] = close_t
+                        else:
+                            self._last_spread_close_ts[idx_key] = close_t
                 self.db.log("INFO", f"[F&O Desk] Managed and closed {closed} option positions")
 
         # 1b. Check if auto trading is enabled BEFORE filling AMOs or scanning new entries
@@ -182,6 +188,12 @@ class FnoDeskRunner:
 
         # Fill any pending F&O AMOs when market opens
         self._fill_pending_amos()
+
+        # Block new open-market F&O entries from 15:05 to 15:30 IST (prevents post-15:15 EOD Theta Guard churn)
+        if enforce_hours and is_open and (now.hour, now.minute) >= (15, 5):
+            if not is_fast_tick:
+                self.db.log("INFO", f"[F&O Desk] Near market close ({now.strftime('%H:%M')} IST >= 15:05). New F&O entries paused.")
+            return
 
         # Throttle new entry scans on the 2s fast monitor to once every 15s (stops decision/log spam)
         now_ts = time.time()
@@ -248,6 +260,8 @@ class FnoDeskRunner:
                 _matches_index(o.get("symbol", ""), index_sym) for o in pending_spreads
             )
             if not has_spread and (len(active_spreads) + len(pending_spreads)) < 2:
+                if (now_ts - self._last_spread_close_ts.get(index_sym, 0.0)) < 300.0:
+                    continue
                 try:
                     spread = self.strategy.propose(index_sym, market_regime=current_regime, context=fno_context)
                 except TypeError:

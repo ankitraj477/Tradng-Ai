@@ -257,6 +257,8 @@ class OptionBuyingStrategy(BaseDeskStrategy):
 
         if priced_leg is None or est_premium <= 0.0:
             return None
+        if self.cfg.get("live_data", False) and priced_leg.get("source") != "option_chain":
+            return None
         if max_capital_risk is not None and total_cost > float(max_capital_risk):
             return None
 

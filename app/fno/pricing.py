@@ -181,19 +181,23 @@ def price_option_leg(
     bs = bs_price_greeks(spot=spot, strike=strike, tte_years=tte, iv=iv, option_type=option_type)
     contract = find_chain_contract(snapshot, strike, option_type)
 
+    has_chain_quote = False
     if contract:
         bid = float(contract.get("bid") or 0.0)
         ask = float(contract.get("ask") or 0.0)
-        ltp = float(contract.get("ltp") or contract.get("lastPrice") or bs["price"])
-        mid = ((bid + ask) / 2.0) if (bid > 0 and ask >= bid) else ltp
-        half_spread = max(0.05, (ask - bid) / 2.0) if (bid > 0 and ask >= bid) else max(0.10, mid * spread_slippage_pct)
-        leg_iv = float(contract.get("iv") or iv)
-        if leg_iv > 1.0:
-            leg_iv = leg_iv / 100.0
-        if leg_iv != iv:
-            bs = bs_price_greeks(spot=spot, strike=strike, tte_years=tte, iv=leg_iv, option_type=option_type)
-        source = "option_chain"
-    else:
+        raw_ltp = float(contract.get("ltp") or contract.get("lastPrice") or 0.0)
+        if (bid > 0 and ask >= bid) or raw_ltp > 0:
+            mid = ((bid + ask) / 2.0) if (bid > 0 and ask >= bid) else raw_ltp
+            half_spread = max(0.05, (ask - bid) / 2.0) if (bid > 0 and ask >= bid) else max(0.10, mid * spread_slippage_pct)
+            leg_iv = float(contract.get("iv") or iv)
+            if leg_iv > 1.0:
+                leg_iv = leg_iv / 100.0
+            if leg_iv != iv:
+                bs = bs_price_greeks(spot=spot, strike=strike, tte_years=tte, iv=leg_iv, option_type=option_type)
+            has_chain_quote = True
+            source = "option_chain"
+
+    if not has_chain_quote:
         mid = bs["price"]
         half_spread = max(0.10, mid * spread_slippage_pct)
         source = "black_scholes"
@@ -268,5 +272,5 @@ def price_multi_leg_structure(
         "vega": round(net_vega, 2),
         "max_short_delta": round(max(short_deltas) if short_deltas else 0.0, 4),
         "iv": round(iv, 4),
-        "source": "option_chain" if "option_chain" in sources else "black_scholes",
+        "source": "option_chain" if sources == {"option_chain"} else "black_scholes",
     }

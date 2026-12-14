@@ -42,7 +42,12 @@ def normalize_groww_payload(
 
     exp_dto = oc.get("expiryDetailsDto") or {}
     expiry_dates = list(exp_dto.get("expiryDates") or [])
-    resolved_expiry = expiry or exp_dto.get("currentExpiry") or (expiry_dates[0] if expiry_dates else "")
+    actual_expiry = str(exp_dto.get("currentExpiry") or "").strip()[:10]
+    req_expiry = str(expiry or "").strip()[:10]
+    # Strict expiry validation: never return contracts from a different expiry (e.g. 15 Dec for 22 Dec)
+    if req_expiry and actual_expiry and actual_expiry != req_expiry:
+        return None
+    resolved_expiry = actual_expiry or req_expiry or (expiry_dates[0] if expiry_dates else "")
 
     contracts: List[Dict[str, Any]] = []
     total_call_oi = 0.0
@@ -125,7 +130,7 @@ def fetch_live_option_chain(
         if cached and (now_ts - cached[0]) < cache_ttl:
             return cached[1]
 
-    url = f"https://groww.in/v1/api/option_chain_service/v1/option_chain/{slug}"
+    url = f"https://groww.in/v1/api/option_chain_service/v1/option_chain/derivatives/{slug}"
     if exp_key:
         url = f"{url}?expiry={exp_key}"
 

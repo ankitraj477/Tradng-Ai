@@ -328,3 +328,60 @@ def test_groww_option_chain_normalization_mtm_and_api_legs():
     assert pos["legs"][0]["live_price"] == 73.45
     assert pos["legs"][0]["quote_source"] == "NSE Live"
     assert pos["legs"][1]["live_price"] == 48.10
+
+
+def test_expiry_mismatch_rejection_zero_ltp_guard_and_bool_desk_config():
+    from app.fno.index_chain import IndexChainManager
+    from app.fno.iron_condor import IronCondorStrategy
+    from app.fno.option_chain_feed import normalize_groww_payload
+    from app.fno.pricing import price_multi_leg_structure, price_option_leg
+    from app.intraday.runner import IntradayDeskRunner
+
+    # 1. Groww payload for Dec 15 MUST be rejected when Dec 22 was requested
+    mismatched_raw = {
+        "optionChain": {
+            "expiryDetailsDto": {"expiryDates": ["2026-12-15", "2026-12-22"], "currentExpiry": "2026-12-15"},
+            "optionChains": [{"strikePrice": 2585000, "callOption": {"ltp": 111.95}}],
+        }
+    }
+    assert normalize_groww_payload(mismatched_raw, "NIFTY", expiry="2026-12-22") is None
+
+    # 2. Zero-LTP leg must NOT falsely tag source == "option_chain"
+    zero_snap = {"contracts": [{"strike": 25850.0, "option_type": "CE", "ltp": 0.0}]}
+    leg_res = price_option_leg(25850.0, 25850.0, "CE", "2026-12-22", iv=0.14, snapshot=zero_snap)
+    assert leg_res["source"] == "black_scholes"
+
+    # Multi-leg mixed sources (1 chain + 1 zero fallback) must NOT claim all "option_chain"
+    partial_snap = {
+        "contracts": [
+            {"strike": 26450.0, "option_type": "CE", "ltp": 47.9},
+            {"strike": 26600.0, "option_type": "CE", "ltp": 0.0},
+        ]
+    }
+    struct_res = price_multi_leg_structure(
+        [{"action": "SELL", "type": "CE", "strike": 26450}, {"action": "BUY", "type": "CE", "strike": 26600}],
+        spot=25850.0, expiry_date="2026-12-22", iv=0.14, snapshot=partial_snap,
+    )
+    assert struct_res["source"] == "black_scholes"
+
+    # 3. Live mode rejects spread entry when option chain snapshot is unavailable
+    class NoChainProv:
+        def quote(self, sym):
+            return {"symbol": sym, "price": 25850.0}
+
+        def history(self, sym, period="5d", interval="1d"):
+            idx = pd.date_range(end="2026-12-13", periods=5, freq="1D")
+            return pd.DataFrame({"Open": [25800]*5, "High": [25920]*5, "Low": [25750]*5, "Close": [25850]*5}, index=idx)
+
+    strat = IronCondorStrategy(IndexChainManager(NoChainProv()), cfg={"live_data": True})
+    assert strat.propose("NIFTY") is None
+
+    # 4. Boolean config cfg["desks"]["intraday"] = True must NOT raise AttributeError
+    db = DB(":memory:")
+    db.init()
+    db.ensure_account(10000.0, 50000.0)
+    db.set_auto_trading(False)
+    intra_runner = IntradayDeskRunner(
+        db, NoChainProv(), cfg={"desks": {"enabled": True, "intraday": True}, "execution": {"enforce_market_hours": False}}
+    )
+    intra_runner.run_cycle()  # Should complete without AttributeError
